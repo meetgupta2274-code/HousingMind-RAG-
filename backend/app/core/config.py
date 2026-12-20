@@ -1,0 +1,99 @@
+"""Application settings, read from environment variables (and backend/.env in local dev).
+
+Every tunable value lives here, so nothing is hard-coded in the services.
+"""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Annotated, Literal
+
+from pydantic import SecretStr, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]  # backend/app/core/config.py -> repo root
+
+Environment = Literal["local", "test", "production"]
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # --- app ---
+    app_name: str = "HousingMind RAG"
+    environment: Environment = "local"
+    api_prefix: str = "/api/v1"
+    enable_docs: bool = True
+
+    # --- logging ---
+    log_level: LogLevel = "INFO"
+    log_json: bool = True
+
+    # --- http ---
+    # Comma-separated in env, e.g. CORS_ORIGINS=https://a.com,https://b.com
+    cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173"]
+
+    # --- data ---
+    # Repo's data/ folder when run from source; the Docker image sets DATA_DIR=/app/data.
+    data_dir: Path = _REPO_ROOT / "data"
+    dataset: str = "metro_india"
+
+    # --- embeddings ---
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    embedding_dimension: int = 384
+    embedding_cache_dir: Path | None = None  # None = fastembed's default cache
+    embedding_threads: int | None = None
+
+    # --- vector store ---
+    # http(s) URL (Qdrant Cloud / docker), "path:<dir>" (embedded, local dev) or ":memory:"
+    qdrant_url: str | None = None
+    qdrant_api_key: SecretStr | None = None
+    qdrant_alias: str = "housing_listings"
+    qdrant_timeout_s: int = 30
+
+    # --- llm ---
+    groq_api_key: SecretStr | None = None
+    llm_parser_model: str = "openai/gpt-oss-20b"  # fast; strict JSON schema output
+    llm_answer_model: str = "openai/gpt-oss-120b"
+    llm_timeout_s: float = 20.0
+    llm_max_answer_tokens: int = 900
+
+    # --- query pipeline ---
+    retrieval_top_k: int = 6
+
+    @property
+    def raw_dir(self) -> Path:
+        return self.data_dir / "raw" / self.dataset
+
+    @property
+    def stats_db_path(self) -> Path:
+        return self.data_dir / "processed" / f"{self.dataset}.sqlite"
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _split_origins(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [item.strip().rstrip("/") for item in value.split(",") if item.strip()]
+        return value
+
+    @field_validator("cors_origins")
+    @classmethod
+    def _no_wildcard(cls, value: list[str]) -> list[str]:
+        if "*" in value:
+            raise ValueError("CORS_ORIGINS must list exact origins; '*' is not allowed")
+        return value
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment == "production"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Settings are read once per process. Tests build their own Settings instead."""
+    return Settings()

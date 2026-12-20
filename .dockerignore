@@ -1,0 +1,8 @@
+# Build context is the repo root, so send only what the images need (allow-list).
+*
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/app/
+!data/raw/
+**/__pycache__
+**/*.pyc

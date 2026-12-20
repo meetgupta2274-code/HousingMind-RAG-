@@ -1,5 +1,22 @@
 # HousingMind RAG 🏠
 
+> **🚧 Production restructure in progress.** See [docs/PLAN.md](docs/PLAN.md).
+> Done: phase 1 (backend skeleton), phase 2 (real data + ingest), phase 3 (hybrid RAG API).
+> Next: phase 4 (TypeScript frontend). The sections below describe the old version and will be
+> rewritten in phase 5.
+>
+> Run the new backend locally (needs [uv](https://docs.astral.sh/uv/)):
+> ```powershell
+> cd backend
+> uv sync
+> uv run python -m app.ingest build-db                       # data/raw -> SQLite stats DB
+> $env:QDRANT_URL="path:../data/processed/qdrant_local"      # embedded Qdrant, no server
+> uv run python -m app.ingest index                          # embeddings -> Qdrant (~20 min on a laptop)
+> uv run uvicorn app.main:app --reload                       # http://localhost:8000/docs
+> uv run pytest                                              # tests
+> ```
+> API: `POST /api/v1/query`, `POST /api/v1/query/stream` (SSE), `GET /api/v1/meta`, `GET /health`, `GET /ready`.
+
 A full-stack Retrieval-Augmented Generation (RAG) application for querying Indian housing prices using natural language. Ask questions like *"What is the average price of a 3 BHK in Mumbai?"* and get real, data-backed answers.
 
 ---
