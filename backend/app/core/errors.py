@@ -29,6 +29,7 @@ class AppError(Exception):
         super().__init__(message)
         self.message = message
         self.details = details
+        self.headers: dict[str, str] | None = None
 
 
 class ServiceUnavailableError(AppError):
@@ -48,7 +49,9 @@ async def _app_error(_: Request, exc: Exception) -> JSONResponse:
     if exc.status_code >= 500:
         logger.error("app error: %s", exc.message, extra={"code": exc.code})
     return JSONResponse(
-        status_code=exc.status_code, content=_body(exc.code, exc.message, exc.details)
+        status_code=exc.status_code,
+        content=_body(exc.code, exc.message, exc.details),
+        headers=exc.headers,
     )
 
 

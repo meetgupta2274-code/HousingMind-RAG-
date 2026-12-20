@@ -65,6 +65,21 @@ class Settings(BaseSettings):
 
     # --- query pipeline ---
     retrieval_top_k: int = 6
+    answer_cache_size: int = 500  # 0 disables the cache of finished answers
+    answer_cache_ttl_s: float = 6 * 3600
+
+    # --- protection ---
+    rate_limit_per_minute: int = 12  # per client IP; 0 disables rate limiting
+    rate_limit_burst: int = 6  # questions allowed back to back before the limit kicks in
+    # All clients together. Each fresh answer costs ~2 LLM calls / ~3.5k tokens; Groq's free
+    # tier allows ~8k tokens per minute per model, so keep this low there (cached answers are free).
+    global_rate_limit_per_minute: int = 30
+    # Proxies in front of the app that append to X-Forwarded-For (Render, CloudFront,
+    # API Gateway: 1). 0 = use the TCP peer address (direct connections, local dev).
+    trusted_proxy_hops: int = 0
+    max_concurrent_queries: int = 8
+    queue_wait_s: float = 5.0
+    max_body_bytes: int = 8_192
 
     @property
     def raw_dir(self) -> Path:

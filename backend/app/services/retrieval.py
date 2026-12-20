@@ -9,6 +9,7 @@ from collections.abc import Sequence
 
 from qdrant_client import models
 
+from app.domain.listing import display_locality
 from app.providers.embeddings import Embedder
 from app.providers.vectorstore import QdrantListingStore
 from app.schemas.query import QueryFilters, QueryPlan, ResolvedLocality, SourceListing
@@ -81,7 +82,7 @@ class RetrievalService:
                 ref=index,
                 listing_id=payload["listing_id"],
                 city=payload["city"],
-                locality=payload["locality"],
+                locality=display_locality(payload["locality"]),
                 bedrooms=payload["bedrooms"],
                 area_sqft=payload["area_sqft"],
                 price_inr=payload["price_inr"],

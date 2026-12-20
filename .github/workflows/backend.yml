@@ -36,6 +36,10 @@ jobs:
         run: uv run mypy
       - name: Tests
         run: uv run pytest --cov=app --cov-report=term-missing
+      - name: Audit runtime dependencies (known vulnerabilities)
+        run: |
+          uv export --frozen --no-dev --no-hashes --no-emit-project -o requirements.txt
+          uvx pip-audit -r requirements.txt --disable-pip --no-deps
 
   docker:
     runs-on: ubuntu-latest

@@ -1,232 +1,157 @@
-# HousingMind RAG 🏠
+# HousingMind 🏠
 
-> **🚧 Production restructure in progress.** See [docs/PLAN.md](docs/PLAN.md).
-> Done: phase 1 (backend skeleton), phase 2 (real data + ingest), phase 3 (hybrid RAG API),
-> phase 4 (TypeScript frontend). Next: phase 5 (hardening + docs). The sections below describe
-> the old version and will be rewritten in phase 5.
->
-> Run the new backend locally (needs [uv](https://docs.astral.sh/uv/)):
-> ```powershell
-> cd backend
-> uv sync
-> uv run python -m app.ingest build-db                       # data/raw -> SQLite stats DB
-> $env:QDRANT_URL="path:../data/processed/qdrant_local"      # embedded Qdrant, no server
-> uv run python -m app.ingest index                          # embeddings -> Qdrant (~20 min on a laptop)
-> uv run uvicorn app.main:app --reload                       # http://localhost:8000/docs
-> uv run pytest                                              # tests
-> ```
-> Frontend: `cd frontend`, `npm install`, `npm run dev` (http://localhost:5173), `npm test`.
-> Or everything in Docker: `docker compose up --build`.
->
-> API: `POST /api/v1/query`, `POST /api/v1/query/stream` (SSE), `GET /api/v1/meta`, `GET /health`, `GET /ready`.
+Ask questions about home prices in six Indian metros in plain English, and get answers built on
+**exact statistics over real listings**. Every answer also shows the filters it used and the
+homes it is based on.
 
-A full-stack Retrieval-Augmented Generation (RAG) application for querying Indian housing prices using natural language. Ask questions like *"What is the average price of a 3 BHK in Mumbai?"* and get real, data-backed answers.
+> *"Which localities in Hyderabad have the cheapest 3 BHK homes?"* → a ranked table of localities
+> with median prices, computed over every matching listing, plus a short written answer.
+
+It is a hybrid RAG (retrieval-augmented generation) system:
+
+- an LLM turns the question into **validated filters**, never into SQL;
+- **exact numbers** come from SQL over all matching listings;
+- **example listings** come from filtered vector search;
+- a second LLM call writes a **grounded answer** that cites its listings as [1], [2].
 
 ---
 
-## 🏗️ Architecture
+## Contents
 
-```
-User Question
-     │
-     ▼
-Frontend (Vite + React)
-     │  HTTPS (axios)
-     ▼
-Backend (FastAPI on Render)
-     │
-     ├──► HuggingFace Inference API  ──► Embedding (384-dim vector)
-     │         (all-MiniLM-L6-v2)
-     │
-     ├──► Qdrant Cloud  ──► Vector Search (top-5 similar properties)
-     │
-     └──► Groq LLM API  ──► Answer Generation (llama-3.3-70b-versatile)
-```
+- [Results](#results)
+- [How it works](#how-it-works)
+- [Data](#data)
+- [Run it locally](#run-it-locally)
+- [Configuration](#configuration)
+- [API](#api)
+- [Testing and evaluation](#testing-and-evaluation)
+- [Limits](#limits)
+- [Project layout](#project-layout)
+- More: [Architecture](docs/ARCHITECTURE.md) · [Runbook](docs/RUNBOOK.md) · [Eval report](backend/eval/report.md) · [Data card](data/raw/metro_india/README.md) · [Plan](docs/PLAN.md)
 
----
+## Results
 
-## ✨ Features
-
-- **Natural language queries** over 4,000+ real Indian housing listings
-- **RAG pipeline**: retrieves relevant property data before generating answers
-- **Dark glassmorphism UI** with smooth animations, typing indicators, and source chips
-- **Suggested questions** on the welcome screen
-- **Toast notifications** and real-time status indicators
-- **Cloud-native architecture**: no heavy models loaded on the server (RAM-efficient)
-- **Persistent vector storage** on Qdrant Cloud (no re-embedding on server restart)
-- **Uptime monitoring endpoint** at `/health`
-
----
-
-## 🗂️ Project Structure
-
-```
-house_price_prediction-Rag/
-├── backend/
-│   ├── main.py           # FastAPI app — all API endpoints
-│   ├── ingest.py         # CSV ingestion → HF embeddings → Qdrant
-│   ├── rag_engine.py     # RAG pipeline: embed query → Qdrant search → Groq LLM
-│   ├── requirements.txt  # Python dependencies
-│   └── .env              # Environment variables (NOT committed to git)
-├── frontend/
-│   ├── src/
-│   │   ├── App.jsx       # Main React component (chat UI, state, API calls)
-│   │   ├── index.css     # Full design system (dark theme, glassmorphism, animations)
-│   │   └── main.jsx      # React entry point
-│   ├── index.html        # HTML template with meta tags + Google Fonts
-│   ├── vite.config.js    # Vite configuration
-│   ├── package.json      # Frontend dependencies
-│   └── .env              # Frontend env — VITE_API_BASE_URL (NOT committed)
-├── data/
-│   └── india_housing_prices.csv   # Source dataset (250,000 rows)
-├── .gitignore
-└── README.md
-```
-
----
-
-## 🛠️ Tech Stack
-
-| Layer | Technology |
+| | |
 |---|---|
-| Frontend | Vite + React, Axios, react-markdown |
-| Backend | FastAPI, Uvicorn |
-| Vector DB | Qdrant Cloud (managed, free tier) |
-| Embeddings | HuggingFace Inference API (`all-MiniLM-L6-v2`, 384-dim) |
-| LLM | Groq API (`llama-3.3-70b-versatile`) |
-| Dataset | India Housing Prices CSV (250K rows → ~5K sampled) |
-| Deployment | Render.com (backend: Web Service, frontend: Static Site) |
+| End-to-end evaluation (real LLMs, 15 questions, SQL ground truth) | **15/15**: question understood, numbers exact, answer quotes the right number ([report](backend/eval/report.md)) |
+| Answer time | 0.7–1.5 s end to end when not throttled (measured: parse ~0.6–1 s, stats ~5–10 ms, answer ~0.4–1 s) |
+| Tests | 140 backend (pytest) + 31 frontend (Vitest); ruff, mypy strict, ESLint, TypeScript strict |
+| HTTP layer | ~1,100 req/s for health/meta, ~600 req/s for cached answers, p95 116 ms, 0 errors (laptop, 20 parallel) |
+| Dependencies | 0 known vulnerabilities in shipped code (pip-audit, npm audit); checked in CI |
 
----
+## How it works
 
-## 🔑 Environment Variables
-
-### `backend/.env`
-```env
-GROQ_API_KEY=your_groq_api_key
-QDRANT_URL=https://your-cluster.qdrant.io
-QDRANT_API_KEY=your_qdrant_api_key
-HF_TOKEN=your_huggingface_read_token
+```
+Browser (React + TypeScript)
+   │  POST /api/v1/query/stream  (Server-Sent Events)
+   ▼
+FastAPI ── rate limit ── answer cache ──┐ (hit: replay instantly, no LLM)
+   │                                    │
+   1. Understand   Groq gpt-oss-20b, strict JSON schema → filters
+                   (city, locality, BHK, budget, size, resale, amenities, group, sort)
+                   validated against the real catalog; rule-based fallback if the LLM is down
+   2. Exact stats  SQLite with all 28,159 listings → count, mean, median, quartiles, ₹/sq ft
+   3. Examples     fastembed (local ONNX) + Qdrant filtered search, or ordered SQL for "cheapest"
+   4. Answer       Groq gpt-oss-120b, grounded prompt, streamed token by token
 ```
 
-### `frontend/.env`
-```env
-# For local development
-VITE_API_BASE_URL=http://localhost:8000/api
+Details and design decisions are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-# Change to your Render backend URL when deploying
-# VITE_API_BASE_URL=https://your-backend-name.onrender.com/api
-```
+## Data
 
----
+The data is [Housing Prices in Metropolitan Areas of India](https://www.kaggle.com/datasets/ruchi798/housing-prices-in-metropolitan-areas-of-india) (Kaggle, CC0).
 
-## 🚀 Local Setup
+- 32,963 scraped sale listings from **2020** in Bangalore, Chennai, Delhi, Hyderabad, Kolkata and Mumbai.
+- After versioned cleaning: **28,159 listings**. Cleaning removed 4,559 duplicates and 245 impossible price-per-sq-ft rows.
+- Amenity flags marked "not stated" stay *unknown*, never "no".
 
-### Prerequisites
-- Python 3.12
-- Node.js 18+
-- Free accounts on: [Groq](https://console.groq.com), [Qdrant Cloud](https://cloud.qdrant.io), [HuggingFace](https://huggingface.co)
+See the [data card](data/raw/metro_india/README.md).
 
-### 1. Clone and set up the backend
+## Run it locally
+
+You need [uv](https://docs.astral.sh/uv/) (Python 3.12), Node 20+ (22 LTS recommended) and a free [Groq](https://console.groq.com) API key.
+
+**1. Backend and data**
+
 ```powershell
-# Create and activate virtual environment
-python -m venv venv
-venv\Scripts\activate
-
-# Install dependencies
-pip install -r backend/requirements.txt
-
-# Create backend/.env with your 4 keys (see Environment Variables above)
-
-# Start the backend
 cd backend
-uvicorn main:app --host 0.0.0.0 --port 8000
+copy .env.example .env        # then set GROQ_API_KEY in .env
+uv sync
+uv run python -m app.ingest build-db                    # raw CSVs -> cleaned SQLite stats DB (~30 s)
+$env:QDRANT_URL="path:../data/processed/qdrant_local"   # embedded Qdrant, no server needed
+uv run python -m app.ingest index                       # embeddings -> Qdrant (~20 min on a laptop CPU)
+uv run uvicorn app.main:app --reload                    # http://localhost:8000/docs
 ```
 
-### 2. Set up the frontend
+**2. Frontend**
+
 ```powershell
 cd frontend
 npm install
-npm run dev
+npm run dev                                             # http://localhost:5173
 ```
 
-Open `http://localhost:5173`
+**With Docker instead:** `docker compose up --build`. Fill the Qdrant container once with
+`docker compose run --rm api python -m app.ingest index`.
 
-### 3. Initialize the database (first time only)
-1. Click **"Initialize DB"** in the app header
-2. Wait 5–15 minutes while ~5,000 properties are embedded and stored in Qdrant Cloud
-3. Status will change to `ready` — you can now ask questions
+## Configuration
 
-> ⚠️ Ingestion only runs once. Qdrant Cloud stores the vectors permanently. Restarting the server does **not** require re-ingestion.
+All settings are environment variables. Full lists: [backend/.env.example](backend/.env.example), [frontend/.env.example](frontend/.env.example).
 
----
-
-## 🌐 Deployment on Render
-
-### Backend — Web Service
-
-| Setting | Value |
-|---|---|
-| Root Directory | `backend` |
-| Build Command | `pip install -r requirements.txt` |
-| Start Command | `uvicorn main:app --host 0.0.0.0 --port $PORT` |
-| Health Check Path | `/health` |
-| Python Version | `3.12.10` (set via `PYTHON_VERSION` env var) |
-
-**Environment Variables (set in Render dashboard):**
-- `GROQ_API_KEY`
-- `QDRANT_URL`
-- `QDRANT_API_KEY`
-- `HF_TOKEN`
-- `PYTHON_VERSION` = `3.12.10`
-
-### Frontend — Static Site
-
-| Setting | Value |
-|---|---|
-| Root Directory | `frontend` |
-| Build Command | `npm install && npm run build` |
-| Publish Directory | `dist` |
-
-**Environment Variables:**
-- `VITE_API_BASE_URL` = `https://your-backend-name.onrender.com/api`
-
-**Redirects/Rewrites** (Render dashboard → Redirects tab):
-- Source: `/*` → Destination: `/index.html` → Action: `Rewrite`
-
----
-
-## 📡 API Endpoints
-
-| Method | Endpoint | Description |
+| Variable | Default | Meaning |
 |---|---|---|
-| `GET` | `/api/health` | Backend status, ingestion status, doc count |
-| `POST` | `/api/ingest` | Trigger CSV ingestion into Qdrant Cloud |
-| `POST` | `/api/query` | Query RAG pipeline with a natural language question |
-| `GET/HEAD` | `/health` | Lightweight uptime monitor endpoint |
+| `GROQ_API_KEY` | – | Needed to answer questions. Without it the API starts and returns 503 for questions. |
+| `QDRANT_URL` / `QDRANT_API_KEY` | – | Qdrant Cloud or server URL; `path:<dir>` for embedded; `:memory:` for tests. |
+| `CORS_ORIGINS` | `http://localhost:5173` | Exact frontend origins, comma-separated (`*` is refused). |
+| `LLM_PARSER_MODEL` / `LLM_ANSWER_MODEL` | `openai/gpt-oss-20b` / `openai/gpt-oss-120b` | Groq models. |
+| `RATE_LIMIT_PER_MINUTE` / `RATE_LIMIT_BURST` | 12 / 6 | Per client IP (0 turns it off). |
+| `GLOBAL_RATE_LIMIT_PER_MINUTE` | 30 | All clients together; protects the LLM quota. |
+| `TRUSTED_PROXY_HOPS` | 0 | Set to 1 behind Render, CloudFront or API Gateway, so client IPs come from `X-Forwarded-For` safely. |
+| `ANSWER_CACHE_SIZE` / `ANSWER_CACHE_TTL_S` | 500 / 21600 | Cache of finished answers (0 turns it off). |
+| `VITE_API_URL` (frontend) | `http://localhost:8000` | Backend origin, baked into the build. |
 
-### Query Example
-```bash
-curl -X POST https://your-backend.onrender.com/api/query \
-  -H "Content-Type: application/json" \
-  -d '{"question": "What is the average price of a 3 BHK in Mumbai?"}'
+## API
+
+Interactive docs are at `/docs`.
+
+| Method | Path | |
+|---|---|---|
+| POST | `/api/v1/query/stream` | Answer as Server-Sent Events: `filters`, `stats`, `sources`, `token`…, `done` (or `error`) |
+| POST | `/api/v1/query` | The same answer as one JSON response |
+| GET | `/api/v1/meta` | Data coverage: cities, counts, amenities, example questions |
+| GET, HEAD | `/health` | Liveness (for uptime monitors) |
+| GET | `/ready` | Readiness: stats DB, vector store, data version match, LLM key; 503 if any fails |
+
+Errors always have the same shape, `{"error": {"code", "message", "request_id"}}`, and every
+response carries an `X-Request-ID` header that matches the server logs.
+
+## Testing and evaluation
+
+```powershell
+cd backend
+uv run pytest                                  # unit + API tests (fake LLM, in-memory Qdrant)
+uv run ruff check app tests; uv run mypy       # lint, types
+uv run python -m app.evaluation                # end-to-end eval with real LLMs -> eval/report.md
+uv run python -m app.evaluation.load data      # load check: stats + search (no LLM)
+cd ../frontend
+npm test; npm run lint; npm run typecheck
 ```
 
----
+## Limits
 
-## 📊 Data Processing
+- **The data is from 2020.** Answers say so. Prices are asking prices, not sale prices.
+- **Amenity data is sparse:** 73% of listings state no amenities (Kolkata 99%). Questions about amenities say when the data cannot confirm one.
+- **The Groq free tier** allows about 8,000 tokens per minute per model. A fresh answer uses about 3,500, so expect **about 3 fresh answers per minute**; beyond that answers slow down while the SDK waits. Repeated questions come from the cache and are free. A paid Groq tier removes this limit.
+- **Rate limits and the cache are kept in memory** in each instance, which is right for one instance. With several instances, use a shared store such as Redis.
 
-- **Source**: `india_housing_prices.csv` — 250,000 rows of Indian real estate data
-- **Sampling**: Stratified by `State` — ~5,000 representative rows across all 20 states
-- **Chunking**: Each row is converted to a natural language description (city, BHK, price, sqft, amenities, etc.)
-- **Embedding**: Batches of 30 texts sent to HuggingFace Inference API → 384-dimensional vectors
-- **Storage**: Vectors stored in Qdrant Cloud collection `housing_data`
+## Project layout
 
----
+```
+backend/   FastAPI app (app/), ingest CLI (app/ingest), evaluation (app/evaluation, eval/), tests
+frontend/  React + TypeScript (src/api, hooks, components), Vitest tests, nginx Docker image
+data/raw/  source CSVs + data card (processed files are rebuilt, not committed)
+docs/      architecture, runbook, plan
+.github/   CI (lint, types, tests, audits, Docker build + smoke test), Dependabot
+```
 
-## ⚠️ Known Limitations
-
-- **HuggingFace free tier rate limits**: Ingestion may stop mid-way if rate limits are hit. Partial data already in Qdrant is fully usable.
-- **Render free tier cold starts**: The backend sleeps after 15 minutes of inactivity. First request after sleep may take 30–60 seconds. Use an uptime monitor (e.g., UptimeRobot) pinging `/health` every 5 minutes.
-- **Ephemeral filesystem on Render**: Do not use local ChromaDB on Render. This project uses Qdrant Cloud specifically to avoid this limitation.
-- **Ingestion time**: 5–15 minutes depending on your network latency to HuggingFace and Qdrant Cloud servers.
+MIT License.

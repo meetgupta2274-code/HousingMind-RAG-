@@ -1,6 +1,6 @@
 # HousingMind RAG: production restructure plan
 
-Status: draft for review (20 Dec 2026). Nothing in the code has changed yet.
+Status (21 Dec 2026): phases 1-5 done. Next: phase 6 (deploy to Render and AWS).
 
 ## 1. Goal
 

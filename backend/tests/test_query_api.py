@@ -23,9 +23,15 @@ def db_path(tmp_path: Path) -> Path:
     return build_sample_db(tmp_path / "api.sqlite")
 
 
-def make_client_for(db_path: Path, llm: FakeLLM | None) -> TestClient:
+def make_client_for(
+    db_path: Path, llm: FakeLLM | None, cache_size: int = 0, **overrides: Any
+) -> TestClient:
     settings = Settings(
-        _env_file=None, environment="test", cors_origins=[ALLOWED_ORIGIN], retrieval_top_k=3
+        _env_file=None,
+        environment="test",
+        cors_origins=[ALLOWED_ORIGIN],
+        retrieval_top_k=3,
+        **overrides,
     )
 
     async def factory(_: Settings) -> Services:
@@ -36,7 +42,9 @@ def make_client_for(db_path: Path, llm: FakeLLM | None) -> TestClient:
         await index_listings(
             sample_listings(), store=store, embedder=embedder, dataset_version="testv1"
         )
-        return compose(catalog, stats, store, embedder, llm, top_k=3)
+        return compose(
+            catalog, stats, store, embedder, llm, top_k=3, cache_size=cache_size, cache_ttl_s=60
+        )
 
     return TestClient(create_app(settings, services_factory=factory), raise_server_exceptions=False)
 
@@ -206,3 +214,48 @@ def test_startup_failure_keeps_health_up(tmp_path: Path) -> None:
         assert ready.status_code == 503
         assert "stats database not found" in ready.json()["checks"]["services"]["detail"]
         assert client.post("/api/v1/query", json={"question": "3 bhk"}).status_code == 503
+
+
+# ---------- cache and rate limits through the API ----------
+
+
+def test_repeated_question_is_served_from_cache(db_path: Path) -> None:
+    llm = FakeLLM(plan=llm_plan(intent="statistics", cities=["Mumbai"]))
+    with make_client_for(db_path, llm, cache_size=10) as client:
+        first = client.post("/api/v1/query", json={"question": "Prices in Mumbai?"}).json()
+        second = client.post("/api/v1/query", json={"question": "prices in mumbai"}).json()
+        events = sse_events(
+            client.post("/api/v1/query/stream", json={"question": "PRICES IN MUMBAI"}).text
+        )
+    assert len(llm.json_calls) == 1  # parsed once
+    assert len(llm.stream_calls) == 1  # answered once
+    assert second["answer"] == first["answer"]
+    assert second["stats"] == first["stats"]
+    assert second["usage"] == {"prompt_tokens": 0, "completion_tokens": 0}
+    assert events[-1][0] == "done"
+    assert events[-1][1]["cached"] is True
+
+
+def test_failed_answers_are_not_cached(db_path: Path) -> None:
+    llm = FakeLLM(plan=llm_plan(cities=["Mumbai"]), fail_stream=LLMRateLimitedError("busy"))
+    with make_client_for(db_path, llm, cache_size=10) as client:
+        assert client.post("/api/v1/query", json={"question": "Mumbai"}).status_code == 429
+        llm.fail_stream = None
+        assert client.post("/api/v1/query", json={"question": "Mumbai"}).status_code == 200
+    assert len(llm.stream_calls) == 2
+
+
+def test_rate_limit_returns_429_with_retry_after(db_path: Path) -> None:
+    llm = FakeLLM(plan=llm_plan(cities=["Mumbai"]))
+    with make_client_for(db_path, llm, rate_limit_per_minute=6, rate_limit_burst=2) as client:
+        codes = [
+            client.post("/api/v1/query", json={"question": f"Mumbai {i}"}).status_code
+            for i in range(3)
+        ]
+        limited = client.post("/api/v1/query/stream", json={"question": "Mumbai again"})
+        meta = client.get("/api/v1/meta")
+    assert codes == [200, 200, 429]
+    assert limited.status_code == 429  # plain JSON error, before any stream starts
+    assert limited.headers["Retry-After"] == "10"
+    assert limited.json()["error"]["code"] == "rate_limited"
+    assert meta.status_code == 200  # only question endpoints are limited

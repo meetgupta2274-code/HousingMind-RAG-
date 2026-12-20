@@ -89,6 +89,7 @@ export interface DoneEvent {
   timings: Timings
   usage: { prompt_tokens: number; completion_tokens: number }
   finish_reason: string | null
+  cached?: boolean
   request_id: string
 }
 

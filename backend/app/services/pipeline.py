@@ -22,6 +22,7 @@ from app.schemas.query import (
     TokenUsage,
 )
 from app.services.answer import build_messages, out_of_scope_answer
+from app.services.cache import AnswerCache, CachedAnswer
 from app.services.query_parser import QueryParser, resolve_localities
 from app.services.retrieval import RetrievalService
 from app.services.stats import Catalog, StatsService
@@ -49,8 +50,10 @@ class QueryPipeline:
         stats: StatsService,
         retrieval: RetrievalService,
         llm: LLM | None,
+        cache: AnswerCache | None = None,
     ) -> None:
         self.catalog = catalog
+        self.cache = cache
         self.parser = parser
         self.stats = stats
         self.retrieval = retrieval
@@ -79,6 +82,52 @@ class QueryPipeline:
         )
 
     async def run(self, question: str) -> AsyncIterator[PipelineEvent]:
+        """Answer from the cache when possible; otherwise run the pipeline and cache the result."""
+        cached = self.cache.get(question) if self.cache else None
+        if cached is not None:
+            started = time.perf_counter()
+            yield PipelineEvent("filters", cached.filters)
+            yield PipelineEvent("stats", cached.stats)
+            yield PipelineEvent("sources", cached.sources)
+            yield PipelineEvent("token", cached.text)
+            logger.info("query answered from cache")
+            yield PipelineEvent(
+                "done",
+                {
+                    **cached.done,
+                    "timings": Timings(total_ms=_ms(started)),
+                    "usage": TokenUsage(),
+                    "cached": True,
+                },
+            )
+            return
+
+        parts: dict[str, Any] = {}
+        text: list[str] = []
+        async for event in self._run_fresh(question):
+            if event.event == "token":
+                text.append(event.data)
+            else:
+                parts[event.event] = event.data
+            yield event
+
+        # Cache only complete answers built with the LLM parser (not the degraded rules mode).
+        done = parts.get("done") or {}
+        filters = parts.get("filters")
+        if (
+            self.cache is not None
+            and done.get("finish_reason") == "stop"
+            and isinstance(filters, AppliedFilters)
+            and filters.parser == "llm"
+        ):
+            self.cache.put(
+                question,
+                CachedAnswer(
+                    filters, parts.get("stats"), parts.get("sources"), "".join(text), done
+                ),
+            )
+
+    async def _run_fresh(self, question: str) -> AsyncIterator[PipelineEvent]:
         started = time.perf_counter()
         timings = Timings()
         usage = Usage()
@@ -183,4 +232,5 @@ class QueryPipeline:
                 prompt_tokens=usage.prompt_tokens, completion_tokens=usage.completion_tokens
             ),
             "finish_reason": finish_reason,
+            "cached": False,
         }

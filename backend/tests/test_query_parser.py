@@ -131,6 +131,16 @@ def test_sanitize_drops_unknown_values(catalog: Catalog) -> None:
     assert clean.filters.localities == ["Powai", "x" * 80]
 
 
+async def test_llm_zero_means_not_set(catalog: Catalog) -> None:
+    # found by the eval: gpt-oss sometimes fills unused ranges with 0 instead of null
+    zero = {"min": 0, "max": 0}
+    llm = FakeLLM(plan=llm_plan(cities=["Kolkata"], bedrooms=zero, price_inr=zero, area_sqft=zero))
+    plan, _ = await QueryParser(catalog, llm).parse("How many listings are there in Kolkata?")
+    assert not plan.filters.bedrooms.is_set
+    assert not plan.filters.price_inr.is_set
+    assert not plan.filters.area_sqft.is_set
+
+
 def test_num_range_swaps_reversed_bounds() -> None:
     assert NumRange(min=9, max=3) == NumRange(min=3, max=9)
 

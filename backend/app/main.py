@@ -15,8 +15,14 @@ from app.api import health
 from app.api.v1 import router as v1_router
 from app.core.config import Settings, get_settings
 from app.core.errors import register_error_handlers
+from app.core.guards import QueryGate, RateLimiter
 from app.core.logging import configure_logging
-from app.core.middleware import REQUEST_ID_HEADER, RequestContextMiddleware
+from app.core.middleware import (
+    REQUEST_ID_HEADER,
+    BodySizeLimitMiddleware,
+    RequestContextMiddleware,
+    SecurityHeadersMiddleware,
+)
 from app.core.readiness import Readiness
 from app.schemas.common import ErrorResponse
 from app.services.container import Services, build_services, register_checks
@@ -75,6 +81,12 @@ def create_app(
     app.state.settings = settings
     app.state.readiness = Readiness()
     app.state.services = None
+    app.state.rate_limiter = RateLimiter(
+        settings.rate_limit_per_minute,
+        settings.rate_limit_burst,
+        settings.global_rate_limit_per_minute,
+    )
+    app.state.query_gate = QueryGate(settings.max_concurrent_queries, settings.queue_wait_s)
 
     # Order: the last added runs first. Request context wraps everything, so even
     # CORS rejections and crashes get a request id and an access-log line.
@@ -87,6 +99,8 @@ def create_app(
         expose_headers=[REQUEST_ID_HEADER],
         max_age=600,
     )
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_body_bytes)
+    app.add_middleware(SecurityHeadersMiddleware, hsts=settings.is_production)
     app.add_middleware(RequestContextMiddleware)
 
     register_error_handlers(app)

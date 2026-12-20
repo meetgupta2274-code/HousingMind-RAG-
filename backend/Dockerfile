@@ -50,5 +50,6 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \
     CMD python -c "import os,urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ[\"PORT\"]}/health', timeout=2)"
 
-# PORT is set by Render / Lambda Web Adapter; proxy headers so client IPs are real behind a proxy.
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --proxy-headers --forwarded-allow-ips='*' --no-server-header"]
+# PORT is set by Render / Lambda Web Adapter. Client IPs behind a proxy come from
+# X-Forwarded-For via TRUSTED_PROXY_HOPS (set it to 1 there), not from uvicorn.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --no-server-header --timeout-graceful-shutdown 20"]

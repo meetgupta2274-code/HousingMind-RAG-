@@ -45,6 +45,17 @@ AMENITIES: Final[dict[str, str]] = {
 }
 
 
+_ROMAN = frozenset({"i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii"})
+
+
+def display_locality(name: str) -> str:
+    """Capitalise names the source only has in lower case: 'salt lake sec iii' ->
+    'Salt Lake Sec III'. Names with any capital letter are kept exactly as written."""
+    if name != name.lower():
+        return name
+    return " ".join(w.upper() if w in _ROMAN else w[:1].upper() + w[1:] for w in name.split(" "))
+
+
 class Listing(BaseModel):
     """A cleaned, validated property listing. Prices are whole rupees (INR)."""
 

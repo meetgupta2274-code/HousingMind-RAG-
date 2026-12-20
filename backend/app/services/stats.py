@@ -12,7 +12,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.domain.listing import AMENITIES
+from app.domain.listing import AMENITIES, display_locality
 from app.ingest.stats_db import connect_read_only
 from app.schemas.common import CheckResult
 from app.schemas.query import (
@@ -135,7 +135,7 @@ class StatsService:
             )
             # most common spelling is already stored; one row per (city, key)
             localities = [
-                ResolvedLocality(city=city, locality=name, locality_key=key)
+                ResolvedLocality(city=city, locality=display_locality(name), locality_key=key)
                 for city, name, key in connection.execute(
                     "SELECT city, MIN(locality), locality_key FROM listings "
                     "GROUP BY city, locality_key ORDER BY city, locality_key"
@@ -189,8 +189,14 @@ class StatsService:
                     )
                     (coverage[key],) = connection.execute(coverage_sql, base_params).fetchone()
 
+        def label(name: str) -> str:
+            if group_by != "locality":
+                return name
+            city, _, locality = name.partition(" / ")
+            return f"{city} / {display_locality(locality)}"
+
         groups = [
-            GroupSummary(group=name, **_summary(*values).model_dump())
+            GroupSummary(group=label(name), **_summary(*values).model_dump())
             for name, values in buckets.items()
             if len(values[0]) >= MIN_GROUP_SIZE
         ]
@@ -238,7 +244,7 @@ class StatsService:
                 ref=index,
                 listing_id=row[0],
                 city=row[1],
-                locality=row[2],
+                locality=display_locality(row[2]),
                 bedrooms=row[3],
                 area_sqft=row[4],
                 price_inr=row[5],

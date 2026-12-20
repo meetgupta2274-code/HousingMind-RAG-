@@ -101,7 +101,10 @@ export function AssistantBubble({ message, amenityLabel, onRetry }: AssistantPro
 
         {message.done && (
           <p className="answer-footer">
-            Answered in {formatSeconds(message.done.timings.total_ms)} · 2020 listing data
+            {message.done.cached
+              ? 'Answered instantly (same question asked before)'
+              : `Answered in ${formatSeconds(message.done.timings.total_ms)}`}{' '}
+            · 2020 listing data
           </p>
         )}
       </div>

@@ -89,3 +89,18 @@ async def test_readiness(stats: StatsService, tmp_path: Path) -> None:
     assert (await stats.readiness_check()).ok
     with pytest.raises(FileNotFoundError):
         await StatsService(tmp_path / "missing.sqlite").readiness_check()
+
+
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        ("salt lake sec iii", "Salt Lake Sec III"),
+        ("N S C Bose Road", "N S C Bose Road"),  # has capitals: kept as written
+        ("DLF Phase 2", "DLF Phase 2"),
+        ("whitefield", "Whitefield"),
+    ],
+)
+def test_display_locality(raw: str, shown: str) -> None:
+    from app.domain.listing import display_locality
+
+    assert display_locality(raw) == shown

@@ -35,6 +35,8 @@ export class ApiError extends Error {
 const FRIENDLY: Record<string, string> = {
   network: "Can't reach the server. Check your connection and try again.",
   llm_rate_limited: 'The AI service is busy right now. Please try again in a few seconds.',
+  rate_limited: "You're asking a little too fast. Please wait a few seconds and try again.",
+  payload_too_large: 'That question is too long. Please shorten it.',
   service_unavailable: 'The service is starting up. Please try again in a moment.',
   validation_error: 'Please ask a question between 3 and 500 characters.',
 }
@@ -135,7 +137,7 @@ export async function streamQuery(
           throw new ApiError(
             FRIENDLY[error.code] ?? error.message,
             error.code,
-            error.code === 'llm_rate_limited' ? 429 : 502,
+            error.code === 'llm_rate_limited' || error.code === 'rate_limited' ? 429 : 502,
             error.request_id ?? requestId,
           )
         }

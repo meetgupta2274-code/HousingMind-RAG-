@@ -14,6 +14,7 @@ from app.providers.embeddings import Embedder, FastEmbedEmbedder
 from app.providers.llm import LLM, GroqLLM
 from app.providers.vectorstore import QdrantListingStore, make_client
 from app.schemas.common import CheckResult
+from app.services.cache import AnswerCache
 from app.services.pipeline import QueryPipeline
 from app.services.query_parser import QueryParser
 from app.services.retrieval import RetrievalService
@@ -44,11 +45,14 @@ def compose(
     embedder: Embedder,
     llm: LLM | None,
     top_k: int,
+    cache_size: int = 0,
+    cache_ttl_s: float = 0,
 ) -> Services:
     """Wire services together (also used by tests with fakes)."""
     parser = QueryParser(catalog, llm)
     retrieval = RetrievalService(store, embedder, stats, top_k)
-    pipeline = QueryPipeline(catalog, parser, stats, retrieval, llm)
+    cache = AnswerCache(cache_size, cache_ttl_s, catalog.meta.get("dataset_version", "?"))
+    pipeline = QueryPipeline(catalog, parser, stats, retrieval, llm, cache)
     return Services(catalog, stats, store, embedder, llm, pipeline)
 
 
@@ -82,7 +86,16 @@ async def build_services(settings: Settings) -> Services:
         )
     else:
         logger.warning("GROQ_API_KEY not set: questions cannot be answered")
-    return compose(catalog, stats, store, embedder, llm, settings.retrieval_top_k)
+    return compose(
+        catalog,
+        stats,
+        store,
+        embedder,
+        llm,
+        settings.retrieval_top_k,
+        settings.answer_cache_size,
+        settings.answer_cache_ttl_s,
+    )
 
 
 def register_checks(readiness: Readiness, services: Services | None, error: str | None) -> None:

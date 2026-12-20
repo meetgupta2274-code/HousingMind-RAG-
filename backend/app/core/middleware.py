@@ -1,8 +1,11 @@
-"""Request context middleware (pure ASGI, so it also works with streamed responses).
+"""HTTP middleware, all pure ASGI so streamed (SSE) responses pass through untouched.
 
+RequestContextMiddleware:
 - gives each request an id (taken from a safe incoming X-Request-ID, else a new one)
 - returns that id in the X-Request-ID response header
 - writes one access-log line with method, path, status and duration
+SecurityHeadersMiddleware: nosniff, no framing, no caching by default, strict CSP, HSTS in prod.
+BodySizeLimitMiddleware: 413 for oversized request bodies.
 """
 
 import logging
@@ -61,3 +64,90 @@ class RequestContextMiddleware:
                 },
             )
             request_id_var.reset(token)
+
+
+class SecurityHeadersMiddleware:
+    """Safe defaults on every response. A route may still set its own Cache-Control."""
+
+    API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+
+    def __init__(self, app: ASGIApp, *, hsts: bool) -> None:
+        self.app = app
+        self.hsts = hsts
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        is_docs = scope["path"] in ("/docs", "/openapi.json") or scope["path"].startswith("/docs/")
+
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("X-Content-Type-Options", "nosniff")
+                headers.setdefault("X-Frame-Options", "DENY")
+                headers.setdefault("Referrer-Policy", "no-referrer")
+                headers.setdefault("Cache-Control", "no-store")
+                if not is_docs:  # Swagger UI loads its JS/CSS from a CDN
+                    headers.setdefault("Content-Security-Policy", self.API_CSP)
+                if self.hsts:
+                    headers.setdefault(
+                        "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+                    )
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
+class BodySizeLimitMiddleware:
+    """Reject request bodies over `max_bytes` (413) before the app reads them."""
+
+    def __init__(self, app: ASGIApp, *, max_bytes: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def _reject(self, send: Send) -> None:
+        body = (
+            b'{"error":{"code":"payload_too_large","message":"Request body is too large.",'
+            b'"request_id":"' + request_id_var.get().encode() + b'"}}'
+        )
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 413,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode()),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
+            await self.app(scope, receive, send)
+            return
+        declared = Headers(scope=scope).get("content-length")
+        if declared is not None and declared.isdigit() and int(declared) > self.max_bytes:
+            await self._reject(send)
+            return
+
+        received = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_bytes:
+                    raise _BodyTooLargeError
+            return message
+
+        try:
+            await self.app(scope, limited_receive, send)
+        except _BodyTooLargeError:
+            await self._reject(send)
+
+
+class _BodyTooLargeError(Exception):
+    """Raised inside receive() for chunked bodies without a Content-Length."""
