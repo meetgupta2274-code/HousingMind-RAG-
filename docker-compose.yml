@@ -1,7 +1,9 @@
-# Local development stack:  docker compose up --build
+# Local stack:  docker compose up --build
+#   App     -> http://localhost:5173
 #   API     -> http://localhost:8000   (docs at /docs)
 #   Qdrant  -> http://localhost:6333   (dashboard at /dashboard)
-# The frontend service is added in phase 4.
+# First run only, fill the local Qdrant (about 20 min on a laptop CPU):
+#   docker compose run --rm api python -m app.ingest index
 
 services:
   api:
@@ -16,11 +18,23 @@ services:
       LOG_JSON: "false"
       ENABLE_DOCS: "true"
       QDRANT_URL: http://qdrant:6333
+      CORS_ORIGINS: http://localhost:5173
     ports:
       - "8000:8000"
     depends_on:
       qdrant:
         condition: service_started
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: http://localhost:8000
+    ports:
+      - "5173:8080"
+    depends_on:
+      - api
     restart: unless-stopped
 
   qdrant:
