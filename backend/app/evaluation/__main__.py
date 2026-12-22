@@ -143,7 +143,15 @@ async def main_async(only: str | None, pause_s: float) -> int:
                   + "; ".join(result.problems))  # fmt: skip
     finally:
         await services.aclose()
-    models = f"parser {settings.llm_parser_model}, answer {settings.llm_answer_model}"
+    store = settings.vector_store + (
+        f" (hybrid BM25 + vector, alpha {settings.hybrid_alpha})"
+        if settings.vector_store == "weaviate"
+        else " (dense vector)"
+    )
+    models = (
+        f"parser {settings.llm_parser_model}, answer {settings.llm_answer_model}, "
+        f"vector store {store}"
+    )
     write_report(results, EVAL_DIR / "report.md", models)
     print(f"\n{sum(r.passed for r in results)}/{len(results)} passed; report: eval/report.md")
     return 0 if all(r.passed for r in results) else 1

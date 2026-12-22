@@ -11,7 +11,7 @@ Everyday operations for HousingMind. Commands run from `backend/` unless stated.
 
 | `/ready` check | Meaning when it fails | Fix |
 |---|---|---|
-| `services` | Startup failed; `detail` has the cause (missing stats DB, `QDRANT_URL` not set, …) | Fix the setting or file, then restart |
+| `services` | Startup failed; `detail` has the cause (missing stats DB, vector store settings missing, …) | Fix the setting or file, then restart |
 | `stats_db` | SQLite file missing or empty | Rebuild: `uv run python -m app.ingest build-db` (the Docker image builds it) |
 | `vector_store` | Alias missing or collection empty | Run the index (below) |
 | `data_version` | Stats DB and index come from different data versions | Re-run `index` with the current stats DB |
@@ -42,13 +42,21 @@ uv run python -m app.ingest index                  # 4. full build, verify count
 - Deploy the new stats DB together with the new index. Until both are live, `/ready` reports a
   `data_version` mismatch.
 
-**Rollback:** point the alias back to the previous collection, for example in the Qdrant
+**Weaviate (free tier, one collection):** the load replaces the `HousingListing` collection in
+place, so questions fail for about 2 minutes while it runs. There is no rollback copy: keep the
+stats DB and the source CSVs, and re-run the load to restore. To skip embedding, add
+`--reuse-vectors path:../data/processed/qdrant_local` (or any Qdrant store holding the same version).
+
+**Weaviate suspended after 7 idle days:** reactivate it in the Weaviate Cloud console (the data
+is kept). To prevent it, have an uptime monitor call `/ready` every few minutes.
+
+**Qdrant rollback:** point the alias back to the previous collection, for example in the Qdrant
 dashboard (Collections → Aliases), or by running `update_collection_aliases` with the
 `qdrant-client` package.
 
 ## Keys and secrets
 
-- Secrets are only ever environment variables: `GROQ_API_KEY`, `QDRANT_API_KEY`. They are never
+- Secrets are only ever environment variables: `GROQ_API_KEY`, `WEAVIATE_API_KEY` (or `QDRANT_API_KEY`). They are never
   committed (`.env` is ignored) and never logged.
 - To rotate: create the new key → set it on the platform → restart → check `/ready` → revoke the
   old key.

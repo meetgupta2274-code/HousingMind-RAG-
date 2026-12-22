@@ -15,16 +15,18 @@
 │   1 QueryParser ──── LLM (Groq, strict JSON schema) ─┐  fallback: rules parser                         │
 │                      sanitize() against Catalog ◄────┘  resolve_localities()                           │
 │   2 StatsService ─── SQLite (read-only) ── count / mean / median / quartiles / groups                  │
-│   3 RetrievalService ─ fastembed (ONNX, in process) → Qdrant (alias) with payload filters               │
+│   3 RetrievalService ─ fastembed (ONNX, in process) → vector store with metadata filters               │
+│                      Weaviate Cloud: hybrid BM25 + vector · Qdrant: dense vector (VECTOR_STORE)         │
 │                      or ordered SQL for "cheapest / biggest"                                           │
 │   4 build_messages → LLM stream (Groq) → tokens                                                        │
 └────────────────────────────────────────────────────────────────────────────────────────────────────────┘
           ▲ read-only                               ▲ alias "housing_listings"
           │                                         │
-   data/processed/<dataset>.sqlite        Qdrant collection housing_listings__<data version>__<model>
+   data/processed/<dataset>.sqlite        Weaviate collection HousingListing (version in its description)
+                                          or Qdrant collection housing_listings__<data version>__<model>
           ▲                                         ▲
           └──────────── ingest CLI (offline) ───────┘
-                 raw CSVs → load + validate → clean (versioned rules) → SQLite → embed → Qdrant
+                 raw CSVs → load + validate → clean (versioned rules) → SQLite → embed → vector store
 ```
 
 ## The request flow
@@ -63,6 +65,8 @@
 | LLM never writes SQL | No injection path into the database; output is validated against an enum schema | Less flexible than text-to-SQL |
 | SQLite for statistics | 5 MB, in-process, read-only, rebuilt deterministically from the CSVs; no extra service | Single-writer, but the app only reads |
 | fastembed (ONNX) in process | No per-question network call or rate limit; ~100 MB RAM; the model is baked into the image | CPU embedding during ingest is slow on a laptop (~20 min) |
+| Weaviate Cloud with hybrid search (BM25 + vector, relative-score fusion, alpha 0.75) | Keywords catch exact and rare words (locality names, "golf"); vectors catch meaning; free managed service with no card | One collection on the free tier: re-index replaces the data in place; suspended after 7 idle days |
+| Vector store behind one interface (`VECTOR_STORE`) | Weaviate in the cloud, Qdrant for local dev and tests; the API and ingest code don't change | Two implementations to keep in step |
 | Qdrant behind an alias, with versioned collections | Re-index without downtime; atomic switch; one version kept for rollback | Two copies exist during a switch |
 | Dataset version = hash(raw files + cleaning version) | Stats DB and index provably match (`/ready` checks this); the cache key changes on re-index | Any change to the raw files needs a re-index |
 | In-memory rate limit and cache | No extra infrastructure; right for one instance | Per instance; use Redis if scaling out |
@@ -75,7 +79,7 @@
 |---|---|
 | LLM parse fails or returns invalid output | Rules parser; the answer is still grounded; `filters.parser = "rules"`; not cached |
 | LLM rate limited (429) | The SDK retries with backoff, then the client gets 429 "busy" with a retry button |
-| Qdrant or stats DB missing at startup | `/health` stays 200; `/ready` 503 with the cause; questions 503 |
+| Vector store or stats DB missing at startup | `/health` stays 200; `/ready` 503 with the cause; questions 503 |
 | Stats DB and index from different data versions | `/ready` → `data_version: false` |
 | Client disconnects during a stream | The generator stops; the concurrency slot is released in `finally` |
 | Oversized body | 413 before the app reads it |

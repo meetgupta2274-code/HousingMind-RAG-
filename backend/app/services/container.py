@@ -1,7 +1,7 @@
 """Builds every service once at startup and closes them at shutdown.
 
-If a dependency is missing (no stats DB, no Qdrant URL) the app still starts: /health stays
-up, /ready says what is wrong, and query endpoints answer 503 instead of crashing.
+If a dependency is missing (no stats DB, no vector store settings) the app still starts:
+/health stays up, /ready says what is wrong, and query endpoints answer 503 instead of crashing.
 """
 
 import asyncio
@@ -12,7 +12,8 @@ from app.core.config import Settings
 from app.core.readiness import Readiness
 from app.providers.embeddings import Embedder, FastEmbedEmbedder
 from app.providers.llm import LLM, GroqLLM
-from app.providers.vectorstore import QdrantListingStore, make_client
+from app.providers.vector_factory import make_vector_store
+from app.providers.vectorstore import ListingVectorStore
 from app.schemas.common import CheckResult
 from app.services.cache import AnswerCache
 from app.services.pipeline import QueryPipeline
@@ -27,13 +28,13 @@ logger = logging.getLogger(__name__)
 class Services:
     catalog: Catalog
     stats: StatsService
-    store: QdrantListingStore
+    store: ListingVectorStore
     embedder: Embedder
     llm: LLM | None
     pipeline: QueryPipeline
 
     async def aclose(self) -> None:
-        await self.store.client.close()
+        await self.store.close()
         if isinstance(self.llm, GroqLLM):
             await self.llm.close()
 
@@ -41,7 +42,7 @@ class Services:
 def compose(
     catalog: Catalog,
     stats: StatsService,
-    store: QdrantListingStore,
+    store: ListingVectorStore,
     embedder: Embedder,
     llm: LLM | None,
     top_k: int,
@@ -57,8 +58,6 @@ def compose(
 
 
 async def build_services(settings: Settings) -> Services:
-    if not settings.qdrant_url:
-        raise RuntimeError("QDRANT_URL is not set")
     stats = StatsService(settings.stats_db_path)
     catalog = await asyncio.to_thread(stats.load_catalog)
 
@@ -70,10 +69,7 @@ async def build_services(settings: Settings) -> Services:
     )
     await asyncio.to_thread(embedder.warmup)  # load the model now, not on the first question
 
-    api_key = settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None
-    store = QdrantListingStore(
-        make_client(settings.qdrant_url, api_key, settings.qdrant_timeout_s), settings.qdrant_alias
-    )
+    store = await make_vector_store(settings)
 
     llm: LLM | None = None
     if settings.groq_api_key:
@@ -113,7 +109,7 @@ def register_checks(readiness: Readiness, services: Services | None, error: str 
 
     async def same_data_version() -> CheckResult:
         version = services.catalog.meta.get("dataset_version", "?")
-        target = await services.store.alias_target() or ""
+        target = await services.store.live_version() or ""
         ok = f"__{version}__" in target
         return CheckResult(
             ok=ok, detail=None if ok else f"stats DB {version} does not match index '{target}'"

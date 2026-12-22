@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]  # backend/app/core/config.py -> repo root
@@ -50,11 +50,24 @@ class Settings(BaseSettings):
     embedding_threads: int | None = None
 
     # --- vector store ---
-    # http(s) URL (Qdrant Cloud / docker), "path:<dir>" (embedded, local dev) or ":memory:"
+    vector_store: Literal["qdrant", "weaviate"] = "qdrant"
+    # name prefix of the versioned data in any store; also the Qdrant alias
+    index_namespace: str = Field(
+        default="housing_listings", validation_alias=AliasChoices("index_namespace", "qdrant_alias")
+    )
+
+    # Qdrant: http(s) URL (Cloud / docker), "path:<dir>" (embedded, local dev) or ":memory:"
     qdrant_url: str | None = None
     qdrant_api_key: SecretStr | None = None
-    qdrant_alias: str = "housing_listings"
     qdrant_timeout_s: int = 30
+
+    # Weaviate Cloud (REST endpoint; the client finds the gRPC endpoint itself)
+    weaviate_url: str | None = None
+    weaviate_api_key: SecretStr | None = None
+    weaviate_collection: str = "HousingListing"
+    weaviate_init_timeout_s: int = 30
+    # hybrid search mix: 1.0 = vectors only, 0.0 = BM25 keywords only
+    hybrid_alpha: float = Field(default=0.75, ge=0.0, le=1.0)
 
     # --- llm ---
     groq_api_key: SecretStr | None = None

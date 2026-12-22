@@ -1,12 +1,16 @@
 """Ingest CLI.
 
     python -m app.ingest build-db            # raw CSVs -> clean -> data/processed/<dataset>.sqlite
-    python -m app.ingest index --dry-run     # show what would be written, embed one batch
-    python -m app.ingest index --pilot 200   # 200 listings, separate collection, no alias
-    python -m app.ingest index               # full index + atomic alias switch
+    python -m app.ingest index --dry-run     # connect read-only, show what would be written
+    python -m app.ingest index --pilot 200   # 200 listings as a pilot version
+    python -m app.ingest index               # full load, verify the count, make it live
+    python -m app.ingest index --reuse-vectors path:../data/processed/qdrant_local
+                                             # copy vectors from a local Qdrant store instead
+                                             # of embedding again (same data + model only)
 
 `build-db` is offline and deterministic. `index` reads the SQLite file, so the vectors always
-match the statistics exactly. Settings (QDRANT_URL, ...) come from env / backend/.env.
+match the statistics exactly. The target store is VECTOR_STORE (qdrant | weaviate); settings
+come from env / backend/.env.
 """
 
 import argparse
@@ -25,7 +29,13 @@ from app.ingest.documents import listing_text
 from app.ingest.indexer import index_listings
 from app.ingest.stats_db import build_stats_db, read_listings, read_meta
 from app.providers.embeddings import FastEmbedEmbedder
-from app.providers.vectorstore import QdrantListingStore, make_client, versioned_name
+from app.providers.vector_factory import make_vector_store
+from app.providers.vectorstore import (
+    ListingVectorStore,
+    QdrantListingStore,
+    make_client,
+    versioned_name,
+)
 
 logger = logging.getLogger("app.ingest")
 
@@ -66,43 +76,72 @@ def cmd_build_db(settings: Settings) -> int:
     return 0
 
 
-async def cmd_index(settings: Settings, *, dry_run: bool, pilot: int | None, force: bool) -> int:
+async def _reusable_vectors(source: str, expected_version: str) -> dict[str, list[float]]:
+    """Vectors from a local Qdrant store, only if it holds exactly this data + model."""
+    store = QdrantListingStore(make_client(source, None), expected_version.split("__")[0])
+    try:
+        live = await store.live_version()
+        if live != expected_version:
+            raise SystemExit(
+                f"--reuse-vectors: source holds {live!r}, not {expected_version!r} "
+                "(different data or embedding model); refusing to mix vectors"
+            )
+        return await store.all_vectors()
+    finally:
+        await store.close()
+
+
+def _describe_store(settings: Settings) -> str:
+    """Where we would write, without printing credentials or full hostnames."""
+    if settings.vector_store == "weaviate":
+        host = (settings.weaviate_url or "").split("://", 1)[-1].split("/", 1)[0]
+        region = ".".join(host.split(".")[2:4]) if host.count(".") >= 4 else "?"
+        return f"Weaviate Cloud ({region}), collection {settings.weaviate_collection}"
+    url = settings.qdrant_url
+    if not url:
+        return "Qdrant: QDRANT_URL not set"
+    if url == ":memory:" or url.startswith("path:"):
+        return f"Qdrant {url}"
+    host = url.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0]
+    return f"Qdrant remote ({'Qdrant Cloud' if host.endswith('cloud.qdrant.io') else host})"
+
+
+async def cmd_index(
+    settings: Settings,
+    *,
+    dry_run: bool,
+    pilot: int | None,
+    force: bool,
+    reuse_vectors: str | None,
+) -> int:
     meta = read_meta(settings.stats_db_path)
     listings = read_listings(settings.stats_db_path)
     if pilot:
         listings = listings[:pilot]
     embedder = _embedder(settings)
-    target = versioned_name(settings.qdrant_alias, meta["dataset_version"], embedder.model_name)
+    version = versioned_name(settings.index_namespace, meta["dataset_version"], embedder.model_name)
 
-    if dry_run:
-        started = time.perf_counter()
-        vectors = await embedder.embed_documents([listing_text(x) for x in listings[:32]])
-        print(
-            json.dumps(
-                {
-                    "dry_run": True,
-                    "listings": len(listings),
-                    "dataset_version": meta["dataset_version"],
-                    "would_write_collection": target + ("__pilot" if pilot else ""),
-                    "alias": settings.qdrant_alias,
-                    "qdrant": _describe_target(settings.qdrant_url),
-                    "embedding_model": embedder.model_name,
-                    "vector_dims": len(vectors[0]),
-                    "seconds_for_32_embeddings": round(time.perf_counter() - started, 2),
-                    "sample_text": listing_text(listings[0]),
-                },
-                indent=2,
-            )
-        )
-        return 0
-
-    if not settings.qdrant_url:
-        print("QDRANT_URL is not set", file=sys.stderr)
-        return 2
-    api_key = settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None
-    client = make_client(settings.qdrant_url, api_key, settings.qdrant_timeout_s)
+    vectors = await _reusable_vectors(reuse_vectors, version) if reuse_vectors else None
+    store: ListingVectorStore = await make_vector_store(settings)
     try:
-        store = QdrantListingStore(client, settings.qdrant_alias)
+        if dry_run:
+            started = time.perf_counter()
+            sample = await embedder.embed_documents([listing_text(x) for x in listings[:32]])
+            report = {
+                "dry_run": True,
+                "target": _describe_store(settings),
+                "live_version_now": await store.live_version(),
+                "live_count_now": await store.live_count(),
+                "would_write_version": version + ("__pilot" if pilot else ""),
+                "listings": len(listings),
+                "reusable_vectors": len(vectors) if vectors is not None else None,
+                "embedding_model": embedder.model_name,
+                "vector_dims": len(sample[0]),
+                "seconds_for_32_embeddings": round(time.perf_counter() - started, 2),
+                "sample_text": listing_text(listings[0]),
+            }
+            print(json.dumps(report, indent=2))
+            return 0
         result = await index_listings(
             listings,
             store=store,
@@ -110,21 +149,12 @@ async def cmd_index(settings: Settings, *, dry_run: bool, pilot: int | None, for
             dataset_version=meta["dataset_version"],
             pilot=bool(pilot),
             force=force,
+            vectors=vectors,
         )
     finally:
-        await client.close()
+        await store.close()
     print(json.dumps(dataclasses.asdict(result), indent=2))
     return 0
-
-
-def _describe_target(url: str | None) -> str:
-    """Where we would write, without printing credentials or full hostnames."""
-    if not url:
-        return "not set"
-    if url == ":memory:" or url.startswith("path:"):
-        return url
-    host = url.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0]
-    return f"remote ({'Qdrant Cloud' if host.endswith('cloud.qdrant.io') else host})"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -135,10 +165,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("build-db", help="raw files -> cleaned SQLite stats database")
-    index = sub.add_parser("index", help="SQLite -> embeddings -> Qdrant (alias switch)")
+    index = sub.add_parser("index", help="SQLite -> embeddings -> vector store")
     index.add_argument("--dry-run", action="store_true", help="write nothing; embed one batch")
-    index.add_argument("--pilot", type=int, metavar="N", help="index N listings, alias untouched")
+    index.add_argument("--pilot", type=int, metavar="N", help="load N listings as a pilot")
     index.add_argument("--force", action="store_true", help="rebuild even if up to date")
+    index.add_argument(
+        "--reuse-vectors", metavar="QDRANT_URL", help="copy vectors from a Qdrant store"
+    )
     sub.add_parser("download-model", help="fetch the embedding model into the cache (Docker)")
     args = parser.parse_args(argv)
 
@@ -150,7 +183,13 @@ def main(argv: list[str] | None = None) -> int:
         _embedder(settings).warmup()
         return 0
     return asyncio.run(
-        cmd_index(settings, dry_run=args.dry_run, pilot=args.pilot, force=args.force)
+        cmd_index(
+            settings,
+            dry_run=args.dry_run,
+            pilot=args.pilot,
+            force=args.force,
+            reuse_vectors=args.reuse_vectors,
+        )
     )
 
 

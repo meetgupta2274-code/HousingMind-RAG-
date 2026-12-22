@@ -68,7 +68,7 @@ jobs:
           code=$(curl -s -o ready.json -w '%{http_code}' http://localhost:8000/ready)
           cat ready.json
           test "$code" = "503"
-          grep -q "QDRANT_URL is not set" ready.json
+          grep -q "needs QDRANT_URL" ready.json
           code=$(curl -s -o query.json -w '%{http_code}' -X POST http://localhost:8000/api/v1/query \
             -H 'Content-Type: application/json' -d '{"question":"2 bhk in Chennai"}')
           cat query.json

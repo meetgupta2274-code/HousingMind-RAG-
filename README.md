@@ -11,7 +11,8 @@ It is a hybrid RAG (retrieval-augmented generation) system:
 
 - an LLM turns the question into **validated filters**, never into SQL;
 - **exact numbers** come from SQL over all matching listings;
-- **example listings** come from filtered vector search;
+- **example listings** come from **hybrid search** (BM25 keywords + dense vectors) in
+  **Weaviate Cloud**, restricted by the same filters;
 - a second LLM call writes a **grounded answer** that cites its listings as [1], [2].
 
 ---
@@ -33,7 +34,8 @@ It is a hybrid RAG (retrieval-augmented generation) system:
 
 | | |
 |---|---|
-| End-to-end evaluation (real LLMs, 15 questions, SQL ground truth) | **15/15**: question understood, numbers exact, answer quotes the right number ([report](backend/eval/report.md)) |
+| End-to-end evaluation (real LLMs, Weaviate hybrid search, 15 questions, SQL ground truth) | **15/15**: question understood, numbers exact, answer quotes the right number ([report](backend/eval/report.md)) |
+| Vector store | Weaviate Cloud (AWS eu-central-1), 28,159 objects, hybrid BM25 + vector; Qdrant supported as an alternative (`VECTOR_STORE`) |
 | Answer time | 0.7–1.5 s end to end when not throttled (measured: parse ~0.6–1 s, stats ~5–10 ms, answer ~0.4–1 s) |
 | Tests | 140 backend (pytest) + 31 frontend (Vitest); ruff, mypy strict, ESLint, TypeScript strict |
 | HTTP layer | ~1,100 req/s for health/meta, ~600 req/s for cached answers, p95 116 ms, 0 errors (laptop, 20 parallel) |
@@ -51,7 +53,8 @@ FastAPI ── rate limit ── answer cache ──┐ (hit: replay instantly, 
                    (city, locality, BHK, budget, size, resale, amenities, group, sort)
                    validated against the real catalog; rule-based fallback if the LLM is down
    2. Exact stats  SQLite with all 28,159 listings → count, mean, median, quartiles, ₹/sq ft
-   3. Examples     fastembed (local ONNX) + Qdrant filtered search, or ordered SQL for "cheapest"
+   3. Examples     fastembed (local ONNX) query vector + Weaviate hybrid search (BM25 + vector,
+                   alpha 0.75) with metadata filters, or ordered SQL for "cheapest"
    4. Answer       Groq gpt-oss-120b, grounded prompt, streamed token by token
 ```
 
@@ -75,13 +78,17 @@ You need [uv](https://docs.astral.sh/uv/) (Python 3.12), Node 20+ (22 LTS recomm
 
 ```powershell
 cd backend
-copy .env.example .env        # then set GROQ_API_KEY in .env
+copy .env.example .env        # then set GROQ_API_KEY, WEAVIATE_URL, WEAVIATE_API_KEY in .env
 uv sync
 uv run python -m app.ingest build-db                    # raw CSVs -> cleaned SQLite stats DB (~30 s)
-$env:QDRANT_URL="path:../data/processed/qdrant_local"   # embedded Qdrant, no server needed
-uv run python -m app.ingest index                       # embeddings -> Qdrant (~20 min on a laptop CPU)
+uv run python -m app.ingest index --dry-run             # read-only: what would be loaded where
+uv run python -m app.ingest index                       # embeddings -> Weaviate (skips if up to date)
 uv run uvicorn app.main:app --reload                    # http://localhost:8000/docs
 ```
+
+The index step embeds all listings on the CPU (slow on a laptop). If you already have the vectors
+in a local Qdrant store, add `--reuse-vectors path:../data/processed/qdrant_local` to copy them
+instead (about 2 minutes for all 28,159).
 
 **2. Frontend**
 
@@ -91,8 +98,8 @@ npm install
 npm run dev                                             # http://localhost:5173
 ```
 
-**With Docker instead:** `docker compose up --build`. Fill the Qdrant container once with
-`docker compose run --rm api python -m app.ingest index`.
+**With Docker instead:** `docker compose up --build` runs the API with a local Qdrant
+(`VECTOR_STORE=qdrant`). Fill it once with `docker compose run --rm api python -m app.ingest index`.
 
 ## Configuration
 
@@ -101,6 +108,9 @@ All settings are environment variables. Full lists: [backend/.env.example](backe
 | Variable | Default | Meaning |
 |---|---|---|
 | `GROQ_API_KEY` | – | Needed to answer questions. Without it the API starts and returns 503 for questions. |
+| `VECTOR_STORE` | `qdrant` | `weaviate` (Weaviate Cloud, hybrid BM25 + vector) or `qdrant` (dense vector) |
+| `WEAVIATE_URL` / `WEAVIATE_API_KEY` | – | Weaviate Cloud REST endpoint and API key |
+| `HYBRID_ALPHA` | 0.75 | Weaviate hybrid mix: 1.0 = vectors only, 0.0 = BM25 keywords only |
 | `QDRANT_URL` / `QDRANT_API_KEY` | – | Qdrant Cloud or server URL; `path:<dir>` for embedded; `:memory:` for tests. |
 | `CORS_ORIGINS` | `http://localhost:5173` | Exact frontend origins, comma-separated (`*` is refused). |
 | `LLM_PARSER_MODEL` / `LLM_ANSWER_MODEL` | `openai/gpt-oss-20b` / `openai/gpt-oss-120b` | Groq models. |
@@ -142,6 +152,9 @@ npm test; npm run lint; npm run typecheck
 - **The data is from 2020.** Answers say so. Prices are asking prices, not sale prices.
 - **Amenity data is sparse:** 73% of listings state no amenities (Kolkata 99%). Questions about amenities say when the data cannot confirm one.
 - **The Groq free tier** allows about 8,000 tokens per minute per model. A fresh answer uses about 3,500, so expect **about 3 fresh answers per minute**; beyond that answers slow down while the SDK waits. Repeated questions come from the cache and are free. A paid Groq tier removes this limit.
+- **Weaviate's free tier** allows one collection (a re-index replaces the data in place, with a
+  short downtime) and suspends a database after 7 days without use. An uptime monitor that calls
+  `/ready` every few minutes keeps it awake.
 - **Rate limits and the cache are kept in memory** in each instance, which is right for one instance. With several instances, use a shared store such as Redis.
 
 ## Project layout
