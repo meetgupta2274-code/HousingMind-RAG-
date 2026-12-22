@@ -61,6 +61,16 @@ dashboard (Collections → Aliases), or by running `update_collection_aliases` w
 - To rotate: create the new key → set it on the platform → restart → check `/ready` → revoke the
   old key.
 
+## Accepted security risks
+
+CI fails on any known vulnerability in shipped dependencies, except these documented ones.
+Remove an exception from `.github/workflows/backend.yml` as soon as a fixed version exists
+(Dependabot opens the update PR).
+
+| Advisory | Package | Why it is accepted | Since |
+|---|---|---|---|
+| [GHSA-rr9w-vmjp-9cg9](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) (CVE-2026-137940) | Pillow 13.0.0 | Crash in `ImageMath` on a crafted TIFF. Pillow is only a dependency of fastembed (image models); HousingMind embeds text and never opens images, so the code path can't be reached. No fixed version released yet. | 22 Dec 2026 |
+
 ## Tuning
 
 | Symptom | Setting |
