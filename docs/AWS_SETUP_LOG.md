@@ -136,6 +136,36 @@ Test: `aws sts get-caller-identity --profile housingmind` -> `assumed-role/housi
 - Windows PowerShell traps found and fixed in `tf.ps1`: native stderr + `ErrorActionPreference=Stop`
   hid Terraform's errors; flags with a dot (`-out=x.tfplan`) must be quoted.
 
+## Step 5 - Secrets, part 1, first image, part 2 (23-24 Dec 2026)
+
+- `set-secrets.ps1`: `GROQ_API_KEY`, `WEAVIATE_API_KEY` -> SSM SecureString (aws/ssm key), values never printed.
+- Part 1 (`-target`): ECR repo + policies, GitHub OIDC provider + `housingmind-github-deploy` role -> 6 added.
+- GitHub environment `production` (only branch `main`) + variables; Render auto-deploy turned off
+  (the old Render service built every push to `main` and failed).
+- CI build failed once: a lost space in the Dockerfile `COPY --from=...:1.1.0 /lambda-adapter` line
+  (found through the public check-run annotations API) -> fixed in `abc72ce`.
+- `deploy` workflow (target `api`) pushed image `abc72ce...` (231 MB compressed) to ECR via OIDC.
+- Part 2: 31 planned; 26 created, then two blockers:
+  1. CloudFront rejects `x-amz-content-sha256` in an origin request policy (x-amz-* reserved; OAC
+     signs with the viewer's hash anyway) -> removed from the list.
+  2. **New-account block**: "Your account must be verified before you can add new CloudFront
+     resources." -> AWS support case **179805150100732** (Account and billing -> Account Activation ->
+     Account Verification, free on Basic support).
+- Direct Lambda test (`aws lambda invoke` with the scheduler's `/ready` event): stats DB, Weaviate,
+  SSM secrets, read-only file system all OK. `data_version` failed: the fingerprint hashed raw CSV
+  bytes, Windows checkout = CRLF, Linux CI = LF -> fingerprint now normalises line endings
+  (both give `324f07a100bd`); Weaviate must be re-indexed under that version.
+- SNS alert email subscription confirmed.
+
+- Weaviate re-indexed under `324f07a100bd` (full re-embed on the laptop, 8.5 min; the reuse-vectors
+  guard correctly refused vectors labelled with the old version).
+- Lambda `/ready` (direct invoke): `ready`, all 4 checks OK. Real question through the Lambda
+  ("median price of a 2 BHK in Powai"): 200 in 3.8 s, LLM parser + stats (94 listings, median
+  Rs 1.43 crore) + grounded answer.
+- Trap: the MFA role session lasts 1 hour; after that the AWS CLI silently waits for a code in a
+  non-interactive shell. Refresh with `aws sts get-caller-identity --profile housingmind` first.
+
 ## Next
 
-- Step 5 - `set-secrets.ps1`, then `tf.ps1 prod init` + targeted plan (ECR + GitHub OIDC role).
+- Commit the fixes; when AWS verifies the account,
+  `tf.ps1 prod apply` the remaining 5 (CloudFront + permissions + bucket policy), then deploy `all`.

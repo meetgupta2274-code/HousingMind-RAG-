@@ -55,6 +55,16 @@ def test_fingerprint_changes_with_content(tmp_path: Path) -> None:
     assert dataset_version(first) != dataset_version(first + "x")
 
 
+def test_fingerprint_ignores_line_endings(tmp_path: Path) -> None:
+    # git gives Windows CRLF and Linux LF for the same commit; the version must match
+    write_metro_csvs(tmp_path, {"Delhi": [csv_row(5_500_000, 900, "Saket", 2)]})
+    lf = metro_india.load(tmp_path).fingerprint()
+    for path in tmp_path.glob("*.csv"):
+        text = path.read_bytes().replace(b"\r\n", b"\n")
+        path.write_bytes(text.replace(b"\n", b"\r\n"))
+    assert metro_india.load(tmp_path).fingerprint() == lf
+
+
 # ---------- cleaning ----------
 
 

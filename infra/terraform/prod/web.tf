@@ -109,8 +109,9 @@ resource "aws_cloudfront_origin_request_policy" "api" {
         "Accept",
         "Content-Type",
         "X-Request-ID",
-        "x-amz-content-sha256",
         "CloudFront-Viewer-Address",
+        # not x-amz-content-sha256: CloudFront rejects x-amz-* headers here; with OAC it
+        # uses the viewer's body hash when it signs the request to the function URL.
       ]
     }
   }

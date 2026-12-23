@@ -29,9 +29,14 @@ class LoadResult:
     files: list[Path]
 
     def fingerprint(self) -> str:
-        """sha256 over the raw file bytes, so any change in the source data changes it."""
+        """sha256 over the raw file bytes, so any change in the source data changes it.
+
+        Line endings are normalised to LF first: git checks text files out with CRLF on
+        Windows and LF on Linux, and the same data must get the same version everywhere
+        (the laptop builds the vector index, CI builds the stats DB in the image).
+        """
         digest = hashlib.sha256()
         for path in sorted(self.files, key=lambda p: p.name):
             digest.update(path.name.encode())
-            digest.update(path.read_bytes())
+            digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
         return digest.hexdigest()
