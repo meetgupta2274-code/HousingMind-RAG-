@@ -10,6 +10,8 @@ from typing import Annotated, Literal
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from app.core.ssm import load_ssm_into_environ
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]  # backend/app/core/config.py -> repo root
 
 Environment = Literal["local", "test", "production"]
@@ -90,6 +92,10 @@ class Settings(BaseSettings):
     # Proxies in front of the app that append to X-Forwarded-For (Render, CloudFront,
     # API Gateway: 1). 0 = use the TCP peer address (direct connections, local dev).
     trusted_proxy_hops: int = 0
+    # A header holding the client 'ip:port' that only a trusted proxy can set; wins over
+    # X-Forwarded-For when present. AWS: CloudFront-Viewer-Address (CloudFront overwrites it,
+    # and the Lambda function URL only accepts CloudFront's signed requests).
+    client_ip_header: str | None = None
     max_concurrent_queries: int = 8
     queue_wait_s: float = 5.0
     max_body_bytes: int = 8_192
@@ -123,5 +129,10 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    """Settings are read once per process. Tests build their own Settings instead."""
+    """Settings are read once per process. Tests build their own Settings instead.
+
+    On AWS, secrets are first copied from SSM Parameter Store into the environment
+    (only when SSM_PARAMETER_PATH is set; see app.core.ssm).
+    """
+    load_ssm_into_environ()
     return Settings()

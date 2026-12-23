@@ -63,7 +63,11 @@ jobs:
       - name: Smoke test the image
         working-directory: .
         run: |
-          docker run -d --name api -p 8000:8000 -e CORS_ORIGINS=http://localhost:5173 housingmind-api:ci
+          # Run it the way Lambda does: read-only file system (only /tmp is writable) and an
+          # arbitrary non-root user, so a hidden write to disk fails here and not in production.
+          docker run -d --name api -p 8000:8000 --read-only --tmpfs /tmp --user 4321:4321 \
+            -e HOME=/tmp -e XDG_CACHE_HOME=/tmp/.cache \
+            -e CORS_ORIGINS=http://localhost:5173 housingmind-api:ci
           for i in $(seq 1 60); do
             curl -fsS http://localhost:8000/health && break
             sleep 1
@@ -80,4 +84,6 @@ jobs:
           # The image must hold the stats DB and the embedding model (no runtime downloads).
           docker exec api test -f /app/data/processed/metro_india.sqlite
           docker exec api sh -c 'ls /app/models | grep -qi bge'
+          # The Lambda Web Adapter extension must be where Lambda looks for extensions.
+          docker exec api test -x /opt/extensions/lambda-adapter
           docker logs api

@@ -43,7 +43,7 @@ def admit(request: Request) -> QueryGate:
     """Rate limit by client IP, then return the gate that caps parallel questions."""
     settings: Settings = request.app.state.settings
     limiter: RateLimiter = request.app.state.rate_limiter
-    limiter.check(client_ip(request, settings.trusted_proxy_hops))
+    limiter.check(client_ip(request, settings.trusted_proxy_hops, settings.client_ip_header))
     gate: QueryGate = request.app.state.query_gate
     return gate
 

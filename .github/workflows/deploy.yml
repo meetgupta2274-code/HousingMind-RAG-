@@ -1,0 +1,138 @@
+name: deploy
+
+# Manual, on purpose: a person decides when production changes.
+# AWS access comes from GitHub OIDC (no stored keys) and only works for jobs in the
+# "production" environment (the IAM role's trust policy checks that).
+#
+# Variables of the "production" environment (Settings -> Environments -> production):
+#   AWS_DEPLOY_ROLE_ARN, AWS_REGION, ECR_REPOSITORY, LAMBDA_FUNCTION,
+#   WEB_BUCKET, CLOUDFRONT_DISTRIBUTION_ID, SITE_URL   (all from `terraform output`)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: What to deploy
+        type: choice
+        options: [all, api, web]
+        default: all
+
+permissions:
+  contents: read
+  id-token: write # OIDC token for AWS
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false # never stop a deploy half-way
+
+jobs:
+  api:
+    if: inputs.target != 'web'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2.2.1
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build and push the API image (tag = commit sha)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: backend/Dockerfile
+          push: true
+          tags: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}:${{ github.sha }}
+          provenance: false # Lambda needs a plain image manifest, not an attestation index
+          sbom: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Point Lambda at the new image
+        env:
+          FUNCTION: ${{ vars.LAMBDA_FUNCTION }}
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}:${{ github.sha }}
+        run: |
+          if ! aws lambda get-function --function-name "$FUNCTION" > /dev/null 2>&1; then
+            echo "::notice::Lambda $FUNCTION does not exist yet. Image pushed; create the stack with api_image_tag=${GITHUB_SHA}."
+            exit 0
+          fi
+          aws lambda update-function-code --function-name "$FUNCTION" --image-uri "$IMAGE" > /dev/null
+          aws lambda wait function-updated-v2 --function-name "$FUNCTION"
+          echo "Lambda now runs $IMAGE"
+
+      - name: Smoke test /ready through CloudFront
+        if: vars.SITE_URL != ''
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+        run: |
+          for i in $(seq 1 12); do
+            code=$(curl -s -o ready.json -w '%{http_code}' "$SITE_URL/ready" || true)
+            [ "$code" = "200" ] && break
+            sleep 10
+          done
+          cat ready.json
+          test "$code" = "200"
+
+  web:
+    needs: api
+    # run even when the api job was skipped (target=web), but not after it failed
+    if: always() && inputs.target != 'api' && (needs.api.result == 'success' || needs.api.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment: production
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Build (API on the same origin)
+        run: npm run build
+        env:
+          VITE_API_URL: ""
+
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Upload to S3
+        env:
+          BUCKET: ${{ vars.WEB_BUCKET }}
+        run: |
+          # hashed assets first (never change, cache a year); old ones stay for open tabs
+          aws s3 sync dist/assets "s3://$BUCKET/assets" \
+            --cache-control "public, max-age=31536000, immutable"
+          # then the app shell, always revalidated so a deploy shows up at once
+          aws s3 sync dist "s3://$BUCKET" --exclude "assets/*" --delete \
+            --cache-control "no-cache"
+
+      - name: Refresh CloudFront
+        env:
+          DISTRIBUTION: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
+        run: |
+          id=$(aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" \
+            --paths "/index.html" "/" --query Invalidation.Id --output text)
+          aws cloudfront wait invalidation-completed --distribution-id "$DISTRIBUTION" --id "$id"
+
+      - name: Smoke test the site
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+        run: |
+          curl -fsS "$SITE_URL/" | grep -q '<div id="root">'
+          curl -sI "$SITE_URL/" | grep -qi "content-security-policy"

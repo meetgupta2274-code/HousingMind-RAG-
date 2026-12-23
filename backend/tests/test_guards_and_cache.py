@@ -72,6 +72,32 @@ def test_client_ip_cannot_be_spoofed_behind_one_proxy() -> None:
     assert client_ip(request, trusted_proxy_hops=1) == "203.0.113.7"
 
 
+def _viewer_request(viewer: str | None) -> Request:
+    headers = [(b"x-forwarded-for", b"6.6.6.6, 198.51.100.9")]
+    if viewer is not None:
+        headers.append((b"cloudfront-viewer-address", viewer.encode()))
+    return Request({"type": "http", "headers": headers, "client": ("10.0.0.1", 1234)})
+
+
+@pytest.mark.parametrize(
+    ("viewer", "expected"),
+    [
+        ("203.0.113.7:46532", "203.0.113.7"),
+        ("2001:db8::1:46532", "2001:db8::1"),
+        ("[2001:db8::1]:46532", "2001:db8::1"),
+    ],
+)
+def test_client_ip_from_trusted_viewer_header(viewer: str, expected: str) -> None:
+    request = _viewer_request(viewer)
+    assert client_ip(request, 1, client_ip_header="CloudFront-Viewer-Address") == expected
+
+
+@pytest.mark.parametrize("viewer", [None, "", "garbage", "1.2.3.4:", ":443"])
+def test_client_ip_falls_back_when_viewer_header_missing_or_bad(viewer: str | None) -> None:
+    request = _viewer_request(viewer)
+    assert client_ip(request, 1, client_ip_header="CloudFront-Viewer-Address") == "198.51.100.9"
+
+
 # ---------- concurrency gate ----------
 
 

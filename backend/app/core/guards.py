@@ -31,9 +31,29 @@ class RateLimitedError(AppError):
         self.headers = {"Retry-After": str(retry_after_s)}
 
 
-def client_ip(request: Request, trusted_proxy_hops: int) -> str:
-    """With N trusted proxies in front, the client is the N-th address from the right of
-    X-Forwarded-For (addresses further left were written by the client and can be faked)."""
+def _address_from_viewer_header(value: str) -> str | None:
+    """'203.0.113.7:46532' or '2001:db8::1:46532' (IP, then ':port') -> the IP."""
+    address, sep, port = value.strip().rpartition(":")
+    if not sep or not port.isdigit() or not address:
+        return None
+    return address.strip("[]")
+
+
+def client_ip(
+    request: Request, trusted_proxy_hops: int, client_ip_header: str | None = None
+) -> str:
+    """The real client address.
+
+    - `client_ip_header`: a header that only a trusted proxy can set, holding 'ip:port'
+      (CloudFront's CloudFront-Viewer-Address). Used when present and well-formed.
+    - Else, with N trusted proxies in front, the N-th address from the right of
+      X-Forwarded-For (addresses further left were written by the client and can be faked).
+    - Else the TCP peer.
+    """
+    if client_ip_header:
+        address = _address_from_viewer_header(request.headers.get(client_ip_header, ""))
+        if address:
+            return address
     if trusted_proxy_hops > 0:
         forwarded = request.headers.get("x-forwarded-for", "")
         hops = [part.strip() for part in forwarded.split(",") if part.strip()]

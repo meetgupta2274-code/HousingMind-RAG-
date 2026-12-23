@@ -1,3 +1,4 @@
+import { sha256Hex } from './payloadHash'
 import { parseSse } from './sse'
 import type {
   ApiErrorBody,
@@ -8,8 +9,24 @@ import type {
   StatsResult,
 } from './types'
 
+// Empty VITE_API_URL = the API is on the same origin as the page (the AWS deploy:
+// CloudFront serves the site and routes /api/* to Lambda).
 const API_URL = (import.meta.env.VITE_API_URL ?? 'http://localhost:8000').replace(/\/+$/, '')
 export const API_BASE = `${API_URL}/api/v1`
+const SAME_ORIGIN = API_URL === ''
+
+/** Headers for a JSON POST. Same-origin (CloudFront -> Lambda) also needs the body hash. */
+async function postHeaders(body: string): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+  }
+  if (SAME_ORIGIN) {
+    const hash = await sha256Hex(body)
+    if (hash) headers['x-amz-content-sha256'] = hash
+  }
+  return headers
+}
 
 export const MAX_QUESTION_LENGTH = 500
 
@@ -95,14 +112,11 @@ export async function streamQuery(
   handlers: StreamHandlers,
   signal?: AbortSignal,
 ): Promise<void> {
+  const body = JSON.stringify({ question })
+  const headers = await postHeaders(body)
   let response: Response
   try {
-    response = await fetch(`${API_BASE}/query/stream`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify({ question }),
-      signal,
-    })
+    response = await fetch(`${API_BASE}/query/stream`, { method: 'POST', headers, body, signal })
   } catch (cause) {
     if (signal?.aborted) throw cause
     throw networkError(cause)

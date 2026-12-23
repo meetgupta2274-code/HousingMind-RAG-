@@ -1,0 +1,123 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadForTerraform",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:Describe*", "ecr:List*", "ecr:Get*",
+        "lambda:Get*", "lambda:List*",
+        "iam:Get*", "iam:List*",
+        "s3:Get*", "s3:List*",
+        "cloudfront:Get*", "cloudfront:List*", "cloudfront:Describe*",
+        "cloudwatch:Describe*", "cloudwatch:List*", "cloudwatch:Get*",
+        "logs:Describe*", "logs:List*", "logs:Get*", "logs:FilterLogEvents", "logs:StartQuery", "logs:StopQuery",
+        "sns:Get*", "sns:List*",
+        "scheduler:Get*", "scheduler:List*",
+        "ssm:Describe*", "ssm:List*",
+        "kms:DescribeKey", "kms:ListAliases",
+        "tag:GetResources", "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ProjectResources",
+      "Effect": "Allow",
+      "Action": ["ecr:*", "lambda:*", "logs:*", "sns:*", "scheduler:*", "s3:*"],
+      "Resource": [
+        "arn:aws:ecr:ap-south-1:${ACCOUNT_ID}:repository/housingmind-*",
+        "arn:aws:lambda:ap-south-1:${ACCOUNT_ID}:function:housingmind-*",
+        "arn:aws:lambda:ap-south-1:${ACCOUNT_ID}:function:housingmind-*:*",
+        "arn:aws:logs:ap-south-1:${ACCOUNT_ID}:log-group:/aws/lambda/housingmind-*",
+        "arn:aws:sns:ap-south-1:${ACCOUNT_ID}:housingmind-*",
+        "arn:aws:scheduler:ap-south-1:${ACCOUNT_ID}:schedule/default/housingmind-*",
+        "arn:aws:scheduler:ap-south-1:${ACCOUNT_ID}:schedule-group/default",
+        "arn:aws:s3:::housingmind-*"
+      ]
+    },
+    {
+      "Sid": "Alarms",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:PutMetricAlarm", "cloudwatch:DeleteAlarms",
+        "cloudwatch:EnableAlarmActions", "cloudwatch:DisableAlarmActions",
+        "cloudwatch:TagResource", "cloudwatch:UntagResource"
+      ],
+      "Resource": "arn:aws:cloudwatch:ap-south-1:${ACCOUNT_ID}:alarm:housingmind-*"
+    },
+    {
+      "Sid": "Secrets",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters",
+        "ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath",
+        "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource", "ssm:ListTagsForResource"
+      ],
+      "Resource": "arn:aws:ssm:ap-south-1:${ACCOUNT_ID}:parameter/housingmind/*"
+    },
+    {
+      "Sid": "Cdn",
+      "Effect": "Allow",
+      "Action": "cloudfront:*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "CreateRolesOnlyWithBoundary",
+      "Effect": "Allow",
+      "Action": ["iam:CreateRole", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:PutRolePermissionsBoundary"],
+      "Resource": "arn:aws:iam::${ACCOUNT_ID}:role/housingmind-*",
+      "Condition": {
+        "StringEquals": {
+          "iam:PermissionsBoundary": "arn:aws:iam::${ACCOUNT_ID}:policy/housingmind-workload-boundary"
+        }
+      }
+    },
+    {
+      "Sid": "ManageProjectRoles",
+      "Effect": "Allow",
+      "Action": [
+        "iam:DeleteRole", "iam:UpdateRole", "iam:UpdateRoleDescription", "iam:UpdateAssumeRolePolicy",
+        "iam:DeleteRolePolicy", "iam:DetachRolePolicy", "iam:TagRole", "iam:UntagRole"
+      ],
+      "Resource": "arn:aws:iam::${ACCOUNT_ID}:role/housingmind-*"
+    },
+    {
+      "Sid": "PassRolesToLambdaAndScheduler",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::${ACCOUNT_ID}:role/housingmind-*",
+      "Condition": {
+        "StringEquals": { "iam:PassedToService": ["lambda.amazonaws.com", "scheduler.amazonaws.com"] }
+      }
+    },
+    {
+      "Sid": "GitHubOidcProvider",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateOpenIDConnectProvider", "iam:DeleteOpenIDConnectProvider",
+        "iam:UpdateOpenIDConnectProviderThumbprint",
+        "iam:AddClientIDToOpenIDConnectProvider", "iam:RemoveClientIDFromOpenIDConnectProvider",
+        "iam:TagOpenIDConnectProvider", "iam:UntagOpenIDConnectProvider"
+      ],
+      "Resource": "arn:aws:iam::${ACCOUNT_ID}:oidc-provider/token.actions.githubusercontent.com"
+    },
+    {
+      "Sid": "NeverChangeOwnAccessOrTheBoundary",
+      "Effect": "Deny",
+      "NotAction": ["iam:Get*", "iam:List*"],
+      "Resource": [
+        "arn:aws:iam::${ACCOUNT_ID}:role/housingmind-deployer",
+        "arn:aws:iam::${ACCOUNT_ID}:user/meet-deployer",
+        "arn:aws:iam::${ACCOUNT_ID}:policy/housingmind-workload-boundary",
+        "arn:aws:iam::${ACCOUNT_ID}:policy/HousingMindDeployPermissions",
+        "arn:aws:iam::${ACCOUNT_ID}:policy/HousingMindDeployerSelf"
+      ]
+    },
+    {
+      "Sid": "NeverRemoveBoundaries",
+      "Effect": "Deny",
+      "Action": "iam:DeleteRolePermissionsBoundary",
+      "Resource": "*"
+    }
+  ]
+}

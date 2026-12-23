@@ -1,0 +1,5 @@
+# Copy to terraform.tfvars (git-ignored) and fill in. No secrets here: API keys live in SSM.
+aws_account_id = "123456789012"
+alert_email    = "you@example.com"
+weaviate_url   = "xxxxxxxx.c0.eu-central-1.aws.weaviate.cloud"
+api_image_tag  = "<git sha of the first image CI pushed>"
