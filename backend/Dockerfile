@@ -35,7 +35,7 @@ WORKDIR /app
 # AWS Lambda Web Adapter: a Lambda extension that turns Lambda invocations into plain HTTP
 # calls to uvicorn (incl. response streaming for SSE). Lambda starts it from /opt/extensions;
 # everywhere else (Docker, Render) it is an unused file. Configured by AWS_LWA_* env vars.
-COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0/lambda-adapter /opt/extensions/lambda-adapter
+COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0 /lambda-adapter /opt/extensions/lambda-adapter
 COPY --from=builder --chown=appuser:appuser /app/.venv /app/.venv
 COPY --from=builder --chown=appuser:appuser /app/models /app/models
 COPY --from=builder --chown=appuser:appuser /app/data/processed /app/data/processed
