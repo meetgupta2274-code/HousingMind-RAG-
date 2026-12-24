@@ -47,12 +47,15 @@ Source: [Supported AWS services for Sign up for AWS (new)](https://docs.aws.amaz
 1. **Vector database: Weaviate Cloud free tier** (no card, managed, hybrid BM25 + vector search).
    S3 Vectors isn't on the Free plan, and Qdrant Cloud wants a card. The data (28,159 listings)
    is loaded and verified; the eval passes 15/15.
-2. **Weaviate runs on AWS eu-central-1 (Frankfurt)**, so the **backend goes in eu-central-1 too**,
-   for millisecond searches. CloudFront serves the frontend from edge locations near users.
+2. ~~Weaviate runs on AWS eu-central-1 (Frankfurt), so the backend goes in eu-central-1 too.~~
+   **Changed 23 Dec 2026:** the new account's AWS-managed SCPs allow only its selected region,
+   **ap-south-1 (Mumbai)**, so the backend runs there. Weaviate stays in Frankfurt: one search per
+   question, about 120 ms, small next to the LLM time. CloudFront serves everything from edge
+   locations near users. See [AWS_DEPLOYMENT_GUIDE.md](AWS_DEPLOYMENT_GUIDE.md#2-the-rules-this-account-lives-under).
 3. **Lambda (container image from ECR) behind a function URL**, with response streaming for the
    live answer. The frontend goes on S3 + CloudFront.
-4. **Keep Weaviate awake:** a free uptime monitor calls `/ready` every few minutes, because free
-   Weaviate databases are suspended after 7 idle days.
+4. **Keep Weaviate awake:** EventBridge Scheduler calls `/ready` every hour (built with Terraform),
+   because free Weaviate databases are suspended after 7 idle days.
 5. **Set a budget alarm on day one.** On the Free plan it can't charge, but it shows credit use.
 6. **Plan for month 6:** upgrade to Paid (a few rupees a month), move the backend to another free
    host, or let it close. Export anything you need within the 90-day window.

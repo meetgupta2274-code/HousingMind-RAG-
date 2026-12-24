@@ -2,6 +2,10 @@
 
 Everyday operations for HousingMind. Commands run from `backend/` unless stated.
 
+**On AWS** (live at https://d2sq6rmak1bnhc.cloudfront.net): deploys, rollback, logs, alarms, key
+rotation and teardown are in [AWS_DEPLOYMENT_GUIDE.md, section 6](AWS_DEPLOYMENT_GUIDE.md#6-everyday-operations).
+AWS CLI and Terraform always run as the MFA role: `aws sts get-caller-identity --profile housingmind` first.
+
 ## Is it healthy?
 
 | Check | Healthy | If not |
@@ -48,7 +52,12 @@ stats DB and the source CSVs, and re-run the load to restore. To skip embedding,
 `--reuse-vectors path:../data/processed/qdrant_local` (or any Qdrant store holding the same version).
 
 **Weaviate suspended after 7 idle days:** reactivate it in the Weaviate Cloud console (the data
-is kept). To prevent it, have an uptime monitor call `/ready` every few minutes.
+is kept). On AWS the hourly scheduler calls `/ready`, which keeps it awake; the
+`housingmind-ready-failed` alarm mails you if it is down anyway.
+
+**On AWS** the stats DB is inside the Lambda image (built by CI from `data/raw`). After a data or
+cleaning change: push, run the **deploy** workflow (`api`), then run the index above from the
+laptop. `/ready` reports `data_version` failed between the two steps.
 
 **Qdrant rollback:** point the alias back to the previous collection, for example in the Qdrant
 dashboard (Collections → Aliases), or by running `update_collection_aliases` with the
@@ -58,8 +67,10 @@ dashboard (Collections → Aliases), or by running `update_collection_aliases` w
 
 - Secrets are only ever environment variables: `GROQ_API_KEY`, `WEAVIATE_API_KEY` (or `QDRANT_API_KEY`). They are never
   committed (`.env` is ignored) and never logged.
-- To rotate: create the new key → set it on the platform → restart → check `/ready` → revoke the
-  old key.
+- On AWS they live in SSM Parameter Store (`/housingmind/prod/*`, SecureString) and are copied
+  into the environment at startup (`SSM_PARAMETER_PATH`).
+- To rotate: create the new key → set it on the platform (AWS: `infra/scripts/set-secrets.ps1`,
+  then any Lambda configuration change to start fresh instances) → check `/ready` → revoke the old key.
 
 ## Accepted security risks
 
@@ -77,7 +88,7 @@ Remove an exception from `.github/workflows/backend.yml` as soon as a fixed vers
 |---|---|
 | Many 429 "too many questions" for real users | Raise `RATE_LIMIT_PER_MINUTE` / `RATE_LIMIT_BURST` |
 | Groq 429 or slow answers (free tier: ~8k tokens per minute per model) | Lower `GLOBAL_RATE_LIMIT_PER_MINUTE`; keep the answer cache on; move to a paid Groq tier |
-| All users share one rate limit behind a proxy | Set `TRUSTED_PROXY_HOPS=1` (Render, CloudFront, API Gateway) |
+| All users share one rate limit behind a proxy | Set `TRUSTED_PROXY_HOPS=1` (Render, API Gateway) or `CLIENT_IP_HEADER` (AWS: `CloudFront-Viewer-Address`, already set by Terraform) |
 | 503 "busy answering other questions" | Raise `MAX_CONCURRENT_QUERIES` if memory allows |
 | A model is retired by Groq | Change `LLM_PARSER_MODEL` / `LLM_ANSWER_MODEL`, then run the eval |
 

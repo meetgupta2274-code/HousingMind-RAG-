@@ -43,7 +43,7 @@ Notes:
 - A budget does **not** stop spending, it only sends emails (AWS has no hard spend cap on budgets).
 - The "Set up a cost budget" Explore AWS activity paid **$20** in credits -> $120 total.
 
-## Step 2 - IAM deploy user + role (in progress)
+## Step 2 - IAM deploy user + role (23 Dec 2026)
 
 Files: `infra/aws/iam/` (policies + README with the access model).
 
@@ -165,7 +165,20 @@ Test: `aws sts get-caller-identity --profile housingmind` -> `assumed-role/housi
 - Trap: the MFA role session lasts 1 hour; after that the AWS CLI silently waits for a code in a
   non-interactive shell. Refresh with `aws sts get-caller-identity --profile housingmind` first.
 
-## Next
+## Step 6 - Go live (24 Dec 2026)
 
-- Commit the fixes; when AWS verifies the account,
-  `tf.ps1 prod apply` the remaining 5 (CloudFront + permissions + bucket policy), then deploy `all`.
+- AWS verified the account (case 179805150100732, reply after ~4 h). The `ready-missing` alarm
+  had already cleared to OK by itself.
+- Final plan: 4 to add (distribution, 2 Lambda permissions, web bucket policy), 0 change ->
+  applied; CloudFront `E3AOI8H8L7VPXP` created in 3 min 15 s.
+- Checks through CloudFront: `/health` + `/ready` 200; streamed question 200, first byte 0.39 s,
+  total 1.5 s (filters, stats, sources, 246 tokens, done); POST without the body hash -> 403;
+  direct function URL -> 403.
+- GitHub variables `CLOUDFRONT_DISTRIBUTION_ID`, `SITE_URL` added; deploy #2 (`all`, `2aa19ea`):
+  every step green (image, Lambda update, `/ready` smoke test, web build, S3 upload, invalidation,
+  site smoke test).
+- Browser: site "Online", suggested question answered in 0.8 s; no console errors; all security
+  headers present; HTTP -> 301 HTTPS; deep links serve the app.
+- **Live: https://d2sq6rmak1bnhc.cloudfront.net**
+
+The clean, complete write-up of all steps is [AWS_DEPLOYMENT_GUIDE.md](AWS_DEPLOYMENT_GUIDE.md).

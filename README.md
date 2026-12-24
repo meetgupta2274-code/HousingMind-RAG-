@@ -15,6 +15,10 @@ It is a hybrid RAG (retrieval-augmented generation) system:
   **Weaviate Cloud**, restricted by the same filters;
 - a second LLM call writes a **grounded answer** that cites its listings as [1], [2].
 
+**Live on AWS:** https://d2sq6rmak1bnhc.cloudfront.net (CloudFront + S3 + Lambda container in
+ap-south-1, all built with Terraform and deployed by GitHub Actions over OIDC; see the
+[deployment guide](docs/AWS_DEPLOYMENT_GUIDE.md)).
+
 ---
 
 ## Contents
@@ -26,9 +30,10 @@ It is a hybrid RAG (retrieval-augmented generation) system:
 - [Configuration](#configuration)
 - [API](#api)
 - [Testing and evaluation](#testing-and-evaluation)
+- [Deployment (AWS)](#deployment-aws)
 - [Limits](#limits)
 - [Project layout](#project-layout)
-- More: [Architecture](docs/ARCHITECTURE.md) · [Runbook](docs/RUNBOOK.md) · [Eval report](backend/eval/report.md) · [Data card](data/raw/metro_india/README.md) · [Plan](docs/PLAN.md)
+- More: [Architecture](docs/ARCHITECTURE.md) · [AWS deployment guide](docs/AWS_DEPLOYMENT_GUIDE.md) · [Runbook](docs/RUNBOOK.md) · [Eval report](backend/eval/report.md) · [Data card](data/raw/metro_india/README.md) · [Plan](docs/PLAN.md)
 
 ## Results
 
@@ -36,8 +41,9 @@ It is a hybrid RAG (retrieval-augmented generation) system:
 |---|---|
 | End-to-end evaluation (real LLMs, Weaviate hybrid search, 15 questions, SQL ground truth) | **15/15**: question understood, numbers exact, answer quotes the right number ([report](backend/eval/report.md)) |
 | Vector store | Weaviate Cloud (AWS eu-central-1), 28,159 objects, hybrid BM25 + vector; Qdrant supported as an alternative (`VECTOR_STORE`) |
-| Answer time | 0.7–1.5 s end to end when not throttled (measured: parse ~0.6–1 s, stats ~5–10 ms, answer ~0.4–1 s) |
-| Tests | 140 backend (pytest) + 31 frontend (Vitest); ruff, mypy strict, ESLint, TypeScript strict |
+| Answer time | 0.7–1.5 s end to end when not throttled (measured: parse ~0.6–1 s, stats ~5–10 ms, answer ~0.4–1 s); on AWS through CloudFront: first byte 0.39 s, full streamed answer 1.5 s |
+| Deployment | AWS Free plan: CloudFront → S3 (site) + Lambda function URL (API, response streaming); Terraform; OIDC CI/CD; SSM secrets; CloudWatch alarms |
+| Tests | 172 backend (pytest) + 35 frontend (Vitest); ruff, mypy strict, ESLint, TypeScript strict |
 | HTTP layer | ~1,100 req/s for health/meta, ~600 req/s for cached answers, p95 116 ms, 0 errors (laptop, 20 parallel) |
 | Dependencies | 0 known vulnerabilities in shipped code (pip-audit, npm audit); checked in CI |
 
@@ -116,7 +122,9 @@ All settings are environment variables. Full lists: [backend/.env.example](backe
 | `LLM_PARSER_MODEL` / `LLM_ANSWER_MODEL` | `openai/gpt-oss-20b` / `openai/gpt-oss-120b` | Groq models. |
 | `RATE_LIMIT_PER_MINUTE` / `RATE_LIMIT_BURST` | 12 / 6 | Per client IP (0 turns it off). |
 | `GLOBAL_RATE_LIMIT_PER_MINUTE` | 30 | All clients together; protects the LLM quota. |
-| `TRUSTED_PROXY_HOPS` | 0 | Set to 1 behind Render, CloudFront or API Gateway, so client IPs come from `X-Forwarded-For` safely. |
+| `TRUSTED_PROXY_HOPS` | 0 | Set to 1 behind one proxy (Render, API Gateway), so client IPs come from `X-Forwarded-For` safely. |
+| `CLIENT_IP_HEADER` | – | A header only a trusted proxy sets, holding `ip:port`; wins over `X-Forwarded-For`. AWS: `CloudFront-Viewer-Address`. |
+| `SSM_PARAMETER_PATH` | – | On AWS: load secrets from SSM Parameter Store under this path (e.g. `/housingmind/prod/`) at startup. |
 | `ANSWER_CACHE_SIZE` / `ANSWER_CACHE_TTL_S` | 500 / 21600 | Cache of finished answers (0 turns it off). |
 | `VITE_API_URL` (frontend) | `http://localhost:8000` | Backend origin, baked into the build. |
 
@@ -147,15 +155,32 @@ cd ../frontend
 npm test; npm run lint; npm run typecheck
 ```
 
+## Deployment (AWS)
+
+```
+Browser ─► CloudFront ─┬─► S3 (React build, private)
+                       └─► /api/*, /health, /ready ─► Lambda function URL (IAM auth, streaming)
+                                                        └─ FastAPI on the Lambda Web Adapter
+                                                           ├─ Weaviate Cloud, Groq
+                                                           └─ secrets from SSM Parameter Store
+```
+
+- Infrastructure: Terraform in [`infra/terraform`](infra/terraform) (state in S3 with a lock file).
+- Deploys: Actions → **deploy** (manual; OIDC role, no stored keys) builds the image, updates
+  Lambda, uploads the site, refreshes CloudFront, and smoke-tests through CloudFront.
+- Access: an MFA-protected deploy role; every role Terraform creates carries a permissions boundary.
+- Monitoring: hourly `/ready` check (also keeps Weaviate awake), 5 CloudWatch alarms → email.
+- Everything, step by step and with the reason for each choice: [docs/AWS_DEPLOYMENT_GUIDE.md](docs/AWS_DEPLOYMENT_GUIDE.md).
+
 ## Limits
 
 - **The data is from 2020.** Answers say so. Prices are asking prices, not sale prices.
 - **Amenity data is sparse:** 73% of listings state no amenities (Kolkata 99%). Questions about amenities say when the data cannot confirm one.
 - **The Groq free tier** allows about 8,000 tokens per minute per model. A fresh answer uses about 3,500, so expect **about 3 fresh answers per minute**; beyond that answers slow down while the SDK waits. Repeated questions come from the cache and are free. A paid Groq tier removes this limit.
 - **Weaviate's free tier** allows one collection (a re-index replaces the data in place, with a
-  short downtime) and suspends a database after 7 days without use. An uptime monitor that calls
-  `/ready` every few minutes keeps it awake.
-- **Rate limits and the cache are kept in memory** in each instance, which is right for one instance. With several instances, use a shared store such as Redis.
+  short downtime) and suspends a database after 7 days without use. On AWS the hourly `/ready`
+  check keeps it awake.
+- **Rate limits and the cache are kept in memory** in each instance, which is right for one instance. On Lambda every concurrent request may get its own instance, so the limits apply per instance; the Groq quota still caps the cost. For real traffic, use a shared store such as Redis or WAF rate rules at CloudFront.
 
 ## Project layout
 
@@ -163,8 +188,9 @@ npm test; npm run lint; npm run typecheck
 backend/   FastAPI app (app/), ingest CLI (app/ingest), evaluation (app/evaluation, eval/), tests
 frontend/  React + TypeScript (src/api, hooks, components), Vitest tests, nginx Docker image
 data/raw/  source CSVs + data card (processed files are rebuilt, not committed)
-docs/      architecture, runbook, plan
-.github/   CI (lint, types, tests, audits, Docker build + smoke test), Dependabot
+infra/     Terraform (bootstrap + prod), IAM policies, PowerShell helpers (tf.ps1, set-secrets.ps1)
+docs/      architecture, AWS deployment guide + setup log, runbook, plan
+.github/   CI (lint, types, tests, audits, Docker build + Lambda-style smoke test), deploy, Dependabot
 ```
 
 MIT License.
