@@ -224,7 +224,7 @@ Lambda can only be created once an image exists. Part 1 creates just what CI nee
 
 | Resource | Settings and why |
 |---|---|
-| ECR `housingmind-api` | Immutable tags (a git sha always means the same image), scan on push, keep the newest 3 images, only `housingmind-*` Lambdas may pull |
+| ECR `housingmind-api` | Immutable tags (a git sha always means the same image), scan on push, keep the newest 2 images (current + 1 for rollback; 2 × 231 MB fits the free 500 MB), only `housingmind-*` Lambdas may pull |
 | GitHub OIDC provider + role `housingmind-github-deploy` | CI gets 1-hour credentials from GitHub's identity token; **no AWS keys stored in GitHub**. Trusted only for `repo:<owner>/HousingMind-RAG-:environment:production`; carries the boundary |
 
 ### 3.8 GitHub environment and the first image
@@ -330,7 +330,7 @@ with `request_id`, `path`, `status`, `duration_ms`.
 | Task | How |
 |---|---|
 | Deploy new code | Push to `main` (CI must be green) → Actions → deploy → `all` (or `api` / `web`) |
-| Roll back the API | `aws lambda update-function-code --function-name housingmind-api --image-uri <ecr url>:<older sha> --profile housingmind` (ECR keeps the last 3 images) |
+| Roll back the API | `aws lambda update-function-code --function-name housingmind-api --image-uri <ecr url>:<older sha> --profile housingmind` (ECR keeps the last 2 images: the current one and the one before it) |
 | Change infrastructure | Edit `infra/terraform/prod` → `tf.ps1 prod plan '-out=x.tfplan'` → review → `tf.ps1 prod apply 'x.tfplan'` |
 | Rotate a key | New key in `backend/.env` → `set-secrets.ps1` → `aws lambda update-function-configuration --function-name housingmind-api --description "rotate <date>" --profile housingmind` (forces fresh instances) → check `/ready` → revoke the old key |
 | Read logs | CloudWatch → Log groups → `/aws/lambda/housingmind-api`; search for the `X-Request-ID` the UI shows |
@@ -344,7 +344,7 @@ with `request_id`, `path`, `status`, `duration_ms`.
 | Lambda | a few thousand requests a month, 2 GB | free allowance (1M requests, 400k GB-s) |
 | CloudFront | tiny traffic | free allowance |
 | S3 (web + state) | a few MB | cents at most, from credits |
-| ECR | 231 MB per image, up to 3 kept | ~$0.02 a month above the free 500 MB (keeping 2 images would fit) |
+| ECR | 231 MB per image, 2 kept (462 MB) | free (500 MB free storage) |
 | SSM standard parameters, KMS `aws/ssm`, IAM, OIDC | | free |
 | CloudWatch logs/alarms, EventBridge Scheduler, SNS email | low volume | free allowance |
 
@@ -383,7 +383,6 @@ in the console. Finally cancel the UPI autopay mandate in the UPI app.
 
 ## 10. What could come next
 
-- ECR: keep 2 images instead of 3, to stay inside the free 500 MB.
 - A custom domain (Route 53 + ACM certificate in us-east-1).
 - AWS WAF rate rules at CloudFront (only with the CloudFront flat-rate plan; pay-as-you-go WAF costs money).
 - Run `terraform plan` in CI on pull requests to show infrastructure changes before merge.

@@ -114,7 +114,7 @@ Test: `aws sts get-caller-identity --profile housingmind` -> `assumed-role/housi
 - Real client IP for rate limiting from `CloudFront-Viewer-Address` (CloudFront sets it; cannot be faked).
 - **EventBridge Scheduler** calls `/ready` every hour (uptime + keeps Weaviate free cluster awake).
 - **CloudWatch**: log group (14 days), metric filters from the JSON access log, alarms (ready failed, ready missing 3 h, 5xx, Lambda errors, throttles) -> **SNS** email.
-- ECR keeps the newest 3 images (500 MB free storage).
+- ECR keeps the newest 2 images (changed from 3 on 24 Dec: 2 × 231 MB fits the free 500 MB).
 
 ### First-deploy order (chicken-and-egg: no Docker on the laptop, CI builds the image)
 

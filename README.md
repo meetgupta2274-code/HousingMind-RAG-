@@ -1,5 +1,11 @@
 # HousingMind 🏠
 
+[![backend CI](https://github.com/meetgupta2274-code/HousingMind-RAG-/actions/workflows/backend.yml/badge.svg?branch=main)](https://github.com/meetgupta2274-code/HousingMind-RAG-/actions/workflows/backend.yml)
+[![frontend CI](https://github.com/meetgupta2274-code/HousingMind-RAG-/actions/workflows/frontend.yml/badge.svg?branch=main)](https://github.com/meetgupta2274-code/HousingMind-RAG-/actions/workflows/frontend.yml)
+[![deploy](https://github.com/meetgupta2274-code/HousingMind-RAG-/actions/workflows/deploy.yml/badge.svg)](https://github.com/meetgupta2274-code/HousingMind-RAG-/actions/workflows/deploy.yml)
+[![live demo](https://img.shields.io/badge/live%20demo-AWS%20CloudFront-2ea44f)](https://d2sq6rmak1bnhc.cloudfront.net)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Ask questions about home prices in six Indian metros in plain English, and get answers built on
 **exact statistics over real listings**. Every answer also shows the filters it used and the
 homes it is based on.
@@ -15,15 +21,22 @@ It is a hybrid RAG (retrieval-augmented generation) system:
   **Weaviate Cloud**, restricted by the same filters;
 - a second LLM call writes a **grounded answer** that cites its listings as [1], [2].
 
-**Live on AWS:** https://d2sq6rmak1bnhc.cloudfront.net (CloudFront + S3 + Lambda container in
-ap-south-1, all built with Terraform and deployed by GitHub Actions over OIDC; see the
+**Live demo:** https://d2sq6rmak1bnhc.cloudfront.net (CloudFront + S3 + Lambda container in
+ap-south-1, built with Terraform and deployed by GitHub Actions over OIDC; see the
 [deployment guide](docs/AWS_DEPLOYMENT_GUIDE.md)).
+
+> The demo runs on the AWS Free plan, which ends in **June 2027**. After that the live site is
+> retired; the Terraform code and the guide recreate it in any AWS account.
+
+![An answer: the question, the filters it used, and the grounded answer](docs/images/answer.jpg)
 
 ---
 
 ## Contents
 
 - [Results](#results)
+- [Tech stack](#tech-stack)
+- [Screenshots](#screenshots)
 - [How it works](#how-it-works)
 - [Data](#data)
 - [Run it locally](#run-it-locally)
@@ -46,6 +59,24 @@ ap-south-1, all built with Terraform and deployed by GitHub Actions over OIDC; s
 | Tests | 172 backend (pytest) + 35 frontend (Vitest); ruff, mypy strict, ESLint, TypeScript strict |
 | HTTP layer | ~1,100 req/s for health/meta, ~600 req/s for cached answers, p95 116 ms, 0 errors (laptop, 20 parallel) |
 | Dependencies | 0 known vulnerabilities in shipped code (pip-audit, npm audit); checked in CI |
+
+## Tech stack
+
+| Area | Technology |
+|---|---|
+| Backend | Python 3.12, FastAPI, Pydantic v2, uvicorn, Server-Sent Events, uv |
+| Retrieval | Weaviate Cloud (hybrid BM25 + vector search), fastembed `BAAI/bge-small-en-v1.5` (local ONNX), SQLite for exact statistics; Qdrant as an alternative store |
+| LLMs | Groq: `gpt-oss-20b` (question → filters, strict JSON schema), `gpt-oss-120b` (grounded answer, streamed) |
+| Frontend | React 19, TypeScript (strict), Vite, react-markdown |
+| AWS | CloudFront, S3, Lambda (container image, response streaming, Lambda Web Adapter), ECR, SSM Parameter Store, IAM (MFA role, permissions boundary, GitHub OIDC), CloudWatch, SNS, EventBridge Scheduler |
+| Infrastructure as Code | Terraform (S3 state with native locking) |
+| CI/CD and quality | GitHub Actions, Docker, pytest, Vitest, ruff, mypy (strict), ESLint, pip-audit, npm audit, Dependabot |
+
+## Screenshots
+
+| Start page | Statistics and the listings behind an answer |
+|---|---|
+| ![Start page with dataset coverage and example questions](docs/images/home.jpg) | ![Statistics cards and the cited source listings](docs/images/sources.jpg) |
 
 ## How it works
 

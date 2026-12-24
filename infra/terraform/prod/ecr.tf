@@ -29,11 +29,11 @@ resource "aws_ecr_lifecycle_policy" "api" {
       },
       {
         rulePriority = 2
-        description  = "Keep the 3 newest images (current + 2 for rollback)"
+        description  = "Keep the 2 newest images (current + 1 for rollback): 2 x ~231 MB fits the free 500 MB"
         selection = {
           tagStatus   = "any"
           countType   = "imageCountMoreThan"
-          countNumber = 3
+          countNumber = 2
         }
         action = { type = "expire" }
       },
