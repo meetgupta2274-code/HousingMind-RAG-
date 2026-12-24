@@ -1,6 +1,9 @@
 # HousingMind RAG: production restructure plan
 
-Status (21 Dec 2026): phases 1-5 done. Next: phase 6 (deploy to Render and AWS).
+Status (24 Dec 2026): **all 6 phases done.** Live on AWS at https://d2sq6rmak1bnhc.cloudfront.net.
+
+This is the plan as written before the work. Where the result differs, the "Outcome" notes say
+so. The deployment as built is described in [AWS_DEPLOYMENT_GUIDE.md](AWS_DEPLOYMENT_GUIDE.md).
 
 ## 1. Goal
 
@@ -58,6 +61,10 @@ Why these choices:
 - **Qdrant Cloud free (1 GB)** for vectors in deploys, and a local Qdrant container in docker-compose for development.
 - Every provider (embeddings, LLM, vector store) sits behind a small interface, so each can be swapped and replaced by a fake in tests.
 
+> **Outcome:** Qdrant Cloud's free cluster was removed and it asked for a card, so production
+> uses **Weaviate Cloud** (free, hybrid BM25 + vector search). Qdrant stays as the local/test
+> store behind the same interface (`VECTOR_STORE`).
+
 ## 5. New repo layout
 
 ```
@@ -82,6 +89,10 @@ docker-compose.yml     api + qdrant + frontend for local dev
 .github/workflows/     CI: lint, type-check, tests, build images
 docs/                  this plan, architecture, runbook
 ```
+
+> **Outcome:** there is no `deploy/` folder. AWS is built with Terraform in `infra/terraform`
+> (plus IAM policies in `infra/aws/iam` and helpers in `infra/scripts`), and deployed by the
+> `deploy` GitHub Actions workflow. No Render blueprint was made (see section 7).
 
 ## 6. Production checklist
 
@@ -126,6 +137,12 @@ docs/                  this plan, architecture, runbook
 - Secrets: SSM Parameter Store.
 - The alternative is EC2 t3.micro + docker compose. This is free only on accounts created before 15 Jul 2025; newer accounts use the credit-based Free plan.
 
+> **Outcome:** only AWS was deployed (the image still runs on Render or any Docker host).
+> Built with **Terraform** instead of SAM, in **ap-south-1** (the only full region allowed on the
+> new account), with CloudFront in front of both S3 and a Lambda function URL (OAC), an MFA-only
+> deploy role with a permissions boundary, GitHub OIDC deploys, SSM secrets, and CloudWatch
+> alarms. Details: [AWS_DEPLOYMENT_GUIDE.md](AWS_DEPLOYMENT_GUIDE.md).
+
 ## 8. Phases (each one ends working, tested, and committed only on OK)
 
 1. Clean-up and skeleton:
@@ -136,3 +153,5 @@ docs/                  this plan, architecture, runbook
 4. Frontend: TypeScript rebuild, components, streaming, error states, tests.
 5. Hardening: rate limits, security headers, eval set, load check, docs.
 6. Deploy: Render blueprint, AWS SAM + S3/CloudFront, runbook.
+   **Done 24 Dec 2026 as:** AWS with Terraform (CloudFront + S3 + Lambda), OIDC deploy workflow,
+   monitoring, runbook and the full deployment guide.
