@@ -46,7 +46,7 @@ ap-south-1, built with Terraform and deployed by GitHub Actions over OIDC; see t
 - [Deployment (AWS)](#deployment-aws)
 - [Limits](#limits)
 - [Project layout](#project-layout)
-- More: [Architecture](docs/ARCHITECTURE.md) · [AWS deployment guide](docs/AWS_DEPLOYMENT_GUIDE.md) · [Runbook](docs/RUNBOOK.md) · [Eval report](backend/eval/report.md) · [Data card](data/raw/metro_india/README.md) · [Plan](docs/PLAN.md)
+- More: [System design](docs/SYSTEM_DESIGN.md) · [Architecture](docs/ARCHITECTURE.md) · [AWS deployment guide](docs/AWS_DEPLOYMENT_GUIDE.md) · [Runbook](docs/RUNBOOK.md) · [Eval report](backend/eval/report.md) · [Data card](data/raw/metro_india/README.md) · [Plan](docs/PLAN.md)
 
 ## Results
 
@@ -95,7 +95,9 @@ FastAPI ── rate limit ── answer cache ──┐ (hit: replay instantly, 
    4. Answer       Groq gpt-oss-120b, grounded prompt, streamed token by token
 ```
 
-Details and design decisions are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Details and design decisions are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The full
+system design (requirements, data flow, trade-offs, security, scaling, interview Q&A) is in
+[docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md).
 
 ## Data
 
