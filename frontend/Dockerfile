@@ -13,7 +13,7 @@ ENV VITE_API_URL=${VITE_API_URL}
 RUN npm run build
 
 # ---------- serve: nginx as non-root on :8080 ----------
-FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
+FROM nginxinc/nginx-unprivileged:1.31-alpine AS runtime
 # API_ORIGIN goes into the Content-Security-Policy (connect-src) at container start.
 ARG VITE_API_URL=http://localhost:8000
 ENV API_ORIGIN=${VITE_API_URL}
